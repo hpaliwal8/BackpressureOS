@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/bpos-ipc",
+  "crates/bpos-policy",
+  "crates/bpos-benchmark",
+  "crates/bpos-controller",
+]
+# bpos-loader uses libbpf-rs and is Linux/VM-only. The other four crates
+# require no external Rust crates and support fast unit/smoke testing.
+exclude = ["crates/bpos-loader"]
+
+default-members = [
+  "crates/bpos-ipc",
+  "crates/bpos-policy",
+  "crates/bpos-benchmark",
+  "crates/bpos-controller",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.1.0"

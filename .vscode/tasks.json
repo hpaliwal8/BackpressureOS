@@ -1,0 +1,14 @@
+{
+  "version":"2.0.0",
+  "tasks":[
+    {"label":"Rust: Build debug","type":"shell","command":"cargo build --workspace","group":"build","problemMatcher":"$rustc"},
+    {"label":"Rust: Build release","type":"shell","command":"make build","group":"build","problemMatcher":"$rustc"},
+    {"label":"Rust: Unit tests","type":"shell","command":"make test","group":"test","problemMatcher":"$rustc"},
+    {"label":"Rust: Format","type":"shell","command":"make fmt","problemMatcher":[]},
+    {"label":"Pipeline: Dry-run smoke","type":"shell","command":"make smoke","problemMatcher":[]},
+    {"label":"VM: Check sched_ext","type":"shell","command":"make check-kernel","problemMatcher":[]},
+    {"label":"VM: Build C/eBPF","type":"shell","command":"make bpf","problemMatcher":[]},
+    {"label":"VM: Build Rust loader","type":"shell","command":"make loader","problemMatcher":"$rustc"},
+    {"label":"Results: Analyze smoke","type":"shell","command":"python3 scripts/analyze.py results/smoke_requests.csv --phase-jobs 25","problemMatcher":[]}
+  ]
+}
