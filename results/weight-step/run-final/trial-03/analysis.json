@@ -1,0 +1,200 @@
+{
+  "passed": true,
+  "violations": {},
+  "first_violations": [],
+  "publication_count": 995,
+  "kernel_event_count": 11364,
+  "counters": {
+    "enqueue": 11358,
+    "running": 11364,
+    "dispatch": 44636,
+    "moved": 11358,
+    "stopping": 11364,
+    "event_drops": 0,
+    "storage_failures": 0,
+    "bypass_running": 6
+  },
+  "publication_update_us": {
+    "p50": 2.75,
+    "p99": 14.333,
+    "max": 55.459
+  },
+  "phases": [
+    {
+      "phase": "equal_before",
+      "actual_duration_s": 5.000104356,
+      "kernel_reads": 2138,
+      "reasons": {
+        "0": 2138
+      },
+      "interval_ns": [
+        2855342267433,
+        2859342267433
+      ],
+      "cpu_ns": [
+        1333424308.6041687,
+        1332241238.3183684,
+        1333988496.2911272
+      ],
+      "shares": [
+        0.3333849113441775,
+        0.33308911818981524,
+        0.3335259704660073
+      ],
+      "expected_shares": [
+        0.3333333333333333,
+        0.3333333333333333,
+        0.3333333333333333
+      ],
+      "error_pp": [
+        0.005157801084421099,
+        -0.024421514351807838,
+        0.01926371326739784
+      ],
+      "cpu_utilization": 0.9999135108034161
+    },
+    {
+      "phase": "favor_a",
+      "actual_duration_s": 5.000125397,
+      "kernel_reads": 2128,
+      "reasons": {
+        "0": 2128
+      },
+      "interval_ns": [
+        2860342413913,
+        2864342413913
+      ],
+      "cpu_ns": [
+        1982971559.7872071,
+        1006903993.9500434,
+        1009465429.9737666
+      ],
+      "shares": [
+        0.4958245790653223,
+        0.25176747820480416,
+        0.25240794272987355
+      ],
+      "expected_shares": [
+        0.5,
+        0.25,
+        0.25
+      ],
+      "error_pp": [
+        -0.41754209346777094,
+        0.17674782048041626,
+        0.24079427298735467
+      ],
+      "cpu_utilization": 0.9998352459277543
+    },
+    {
+      "phase": "favor_b",
+      "actual_duration_s": 5.000125689,
+      "kernel_reads": 2101,
+      "reasons": {
+        "0": 2101
+      },
+      "interval_ns": [
+        2865342628560,
+        2869342628560
+      ],
+      "cpu_ns": [
+        1002684765.4220247,
+        1992958599.5432,
+        1004274191.284965
+      ],
+      "shares": [
+        0.25067635803024235,
+        0.4982499192837221,
+        0.2510737226860355
+      ],
+      "expected_shares": [
+        0.25,
+        0.5,
+        0.25
+      ],
+      "error_pp": [
+        0.06763580302423522,
+        -0.1750080716277913,
+        0.10737226860355054
+      ],
+      "cpu_utilization": 0.9999793890625475
+    },
+    {
+      "phase": "equal_after",
+      "actual_duration_s": 5.00512806,
+      "kernel_reads": 2074,
+      "reasons": {
+        "0": 2074
+      },
+      "interval_ns": [
+        2870342819040,
+        2874342819040
+      ],
+      "cpu_ns": [
+        1327300241.1416826,
+        1334826061.5527992,
+        1337267776.7569456
+      ],
+      "shares": [
+        0.33187533280634857,
+        0.3337570729553836,
+        0.33436759423826784
+      ],
+      "expected_shares": [
+        0.3333333333333333,
+        0.3333333333333333,
+        0.3333333333333333
+      ],
+      "error_pp": [
+        -0.14580005269847485,
+        0.04237396220502787,
+        0.10342609049345253
+      ],
+      "cpu_utilization": 0.9998485198628568
+    },
+    {
+      "phase": "expiry",
+      "actual_duration_s": 1.500128506,
+      "kernel_reads": 741,
+      "reasons": {
+        "0": 84,
+        "6": 657
+      },
+      "first_stale_read_age_ms": 250.302563,
+      "stale_reads_by_stage": {
+        "0": 219,
+        "1": 218,
+        "2": 220
+      }
+    }
+  ],
+  "dispatch_paths": {
+    "custom_enqueue": {
+      "runs": 11358,
+      "actual_run_ms": 21456.99491,
+      "assigned_slice_ns": {
+        "1000000": 11358
+      },
+      "run_duration_us_p50": 1994.041,
+      "run_duration_us_p99": 2061.456
+    },
+    "without_custom_enqueue": {
+      "runs": 6,
+      "actual_run_ms": 4.408207,
+      "assigned_slice_ns": {
+        "20000000": 3,
+        "954041": 1,
+        "894167": 1,
+        "164416": 1
+      },
+      "run_duration_us_p50": 7.625,
+      "run_duration_us_p99": 1803.207
+    }
+  },
+  "limitations": [
+    "VM-only mechanism test with diagnostics enabled.",
+    "CPU service interpolated between POSIX thread CPU clock samples (~20 ms).",
+    "Publication expiry evaluated on running callbacks; no timer-driven weight replacement.",
+    "No pipeline performance or observation-freshness result."
+  ]
+}

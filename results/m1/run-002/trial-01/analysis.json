@@ -1,0 +1,217 @@
+{
+  "passed": true,
+  "violations": {},
+  "first_violations": [],
+  "publication_count": 19518,
+  "kernel_event_count": 5857,
+  "counters": {
+    "enqueue": 5847,
+    "running": 5857,
+    "dispatch": 38069,
+    "moved": 5847,
+    "stopping": 5857,
+    "event_drops": 0,
+    "storage_failures": 0,
+    "bypass_running": 10
+  },
+  "publication_update_us": {
+    "p50": 1.042,
+    "p99": 19.416,
+    "max": 4333.579
+  },
+  "phases": [
+    {
+      "phase": "unpublished",
+      "actual_duration_s": 0.500145004,
+      "kernel_reads": 98,
+      "reasons": {
+        "3": 98
+      }
+    },
+    {
+      "phase": "alternating_stress",
+      "actual_duration_s": 5.000136175,
+      "kernel_reads": 2683,
+      "reasons": {
+        "0": 2683
+      },
+      "publications": 19283,
+      "observed_vectors": [
+        {
+          "stage": 0,
+          "weights": [
+            300,
+            1800,
+            900
+          ],
+          "reads": 377
+        },
+        {
+          "stage": 0,
+          "weights": [
+            2100,
+            600,
+            300
+          ],
+          "reads": 431
+        },
+        {
+          "stage": 1,
+          "weights": [
+            300,
+            1800,
+            900
+          ],
+          "reads": 609
+        },
+        {
+          "stage": 1,
+          "weights": [
+            2100,
+            600,
+            300
+          ],
+          "reads": 598
+        },
+        {
+          "stage": 2,
+          "weights": [
+            300,
+            1800,
+            900
+          ],
+          "reads": 346
+        },
+        {
+          "stage": 2,
+          "weights": [
+            2100,
+            600,
+            300
+          ],
+          "reads": 322
+        }
+      ]
+    },
+    {
+      "phase": "invalid_low",
+      "actual_duration_s": 0.500372379,
+      "kernel_reads": 212,
+      "reasons": {
+        "7": 212
+      }
+    },
+    {
+      "phase": "invalid_high",
+      "actual_duration_s": 0.501462711,
+      "kernel_reads": 217,
+      "reasons": {
+        "7": 217
+      }
+    },
+    {
+      "phase": "invalid_sum",
+      "actual_duration_s": 0.500238088,
+      "kernel_reads": 203,
+      "reasons": {
+        "7": 203
+      }
+    },
+    {
+      "phase": "zero_timestamp",
+      "actual_duration_s": 0.500313297,
+      "kernel_reads": 198,
+      "reasons": {
+        "4": 198
+      }
+    },
+    {
+      "phase": "future_timestamp",
+      "actual_duration_s": 0.500293629,
+      "kernel_reads": 188,
+      "reasons": {
+        "5": 188
+      }
+    },
+    {
+      "phase": "stale_timestamp",
+      "actual_duration_s": 0.500116838,
+      "kernel_reads": 167,
+      "reasons": {
+        "6": 167
+      }
+    },
+    {
+      "phase": "missing_registration",
+      "actual_duration_s": 0.503177335,
+      "kernel_reads": 188,
+      "reasons": {
+        "1": 188
+      }
+    },
+    {
+      "phase": "invalid_stage",
+      "actual_duration_s": 0.526929601,
+      "kernel_reads": 192,
+      "reasons": {
+        "2": 192
+      }
+    },
+    {
+      "phase": "valid_bounds",
+      "actual_duration_s": 0.500196046,
+      "kernel_reads": 171,
+      "reasons": {
+        "0": 171
+      }
+    },
+    {
+      "phase": "expiry",
+      "actual_duration_s": 1.500158848,
+      "kernel_reads": 753,
+      "reasons": {
+        "0": 78,
+        "6": 675
+      },
+      "first_stale_read_age_ms": 251.34398,
+      "stale_reads_by_stage": {
+        "0": 227,
+        "1": 225,
+        "2": 223
+      }
+    }
+  ],
+  "dispatch_paths": {
+    "custom_enqueue": {
+      "runs": 5847,
+      "actual_run_ms": 11106.052435,
+      "assigned_slice_ns": {
+        "1000000": 5847
+      },
+      "run_duration_us_p50": 1979.248,
+      "run_duration_us_p99": 5896.493
+    },
+    "without_custom_enqueue": {
+      "runs": 10,
+      "actual_run_ms": 8.376451,
+      "assigned_slice_ns": {
+        "20000000": 3,
+        "621834": 1,
+        "615250": 1,
+        "9000": 1,
+        "6750": 1,
+        "14000": 1,
+        "683041": 1,
+        "711792": 1
+      },
+      "run_duration_us_p50": 975.582,
+      "run_duration_us_p99": 1633.415
+    }
+  },
+  "limitations": [
+    "VM-only mechanism test with diagnostics enabled.",
+    "CPU service interpolated between POSIX thread CPU clock samples (~20 ms).",
+    "Publication expiry evaluated on running callbacks; no timer-driven weight replacement.",
+    "No pipeline performance or observation-freshness result."
+  ]
+}

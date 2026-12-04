@@ -1,0 +1,10 @@
+BackpressureOS ATTACHED (partial SCHED_EXT). Ctrl+C or stop this process to detach.
+Maps: /sys/fs/bpf/bpos_stage_weights, /sys/fs/bpf/bpos_stage_tids
+Verify: cat /sys/kernel/sched_ext/state && cat /sys/kernel/sched_ext/root/ops
+Run: sudo cat /sys/kernel/tracing/trace_pipe  (look for BackpressureOS enqueue callback)
+Then run benchmark with --sched-ext to enroll only its three worker threads.
+[bpos-loader] enqueue_callbacks=0 running_callbacks=4
+[bpos-loader] enqueue_callbacks=3 running_callbacks=210
+[bpos-loader] enqueue_callbacks=3 running_callbacks=232
+[bpos-loader] enqueue_callbacks=3 running_callbacks=232
+BackpressureOS unloaded

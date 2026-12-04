@@ -1,0 +1,121 @@
+{
+  "passed": true,
+  "error": null,
+  "checks": {
+    "completed_planned_actions": true,
+    "controller_produced_rows": true,
+    "controller_unhealthy_is_equal": true,
+    "controller_backend_ok": true,
+    "learned_unequal_before_fault": true,
+    "benchmark_trace_expected_status": true,
+    "benchmark_snapshot_coherence": true,
+    "quiet_has_no_full_queue": true,
+    "terminal_equal_observed": true
+  },
+  "actions": [
+    {
+      "kind": "spawn",
+      "mono_ns": 5329087133908,
+      "label": "controller",
+      "pid": 12904
+    },
+    {
+      "kind": "spawn",
+      "mono_ns": 5329089036407,
+      "label": "benchmark",
+      "pid": 12905
+    },
+    {
+      "kind": "telemetry_created",
+      "mono_ns": 5329099223156,
+      "inode": [
+        29,
+        27
+      ]
+    },
+    {
+      "kind": "learned_unequal",
+      "mono_ns": 5329635819564,
+      "row_time_ns": 5329627769816,
+      "weights": [
+        974,
+        955,
+        1071
+      ]
+    }
+  ],
+  "telemetry": "/dev/shm/bpos-m3-12899-f4d79f80b2b04719a69830b602baa976",
+  "capacity": 8,
+  "commands": [
+    {
+      "label": "controller",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+        "--telemetry",
+        "/dev/shm/bpos-m3-12899-f4d79f80b2b04719a69830b602baa976",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/m3/pilot-001/quiet/controller.csv",
+        "--backend",
+        "dry",
+        "--mode",
+        "full",
+        "--control-cpu",
+        "0",
+        "--interval-ms",
+        "20",
+        "--observation-ttl-ms",
+        "250",
+        "--max-seconds",
+        "50"
+      ],
+      "pid": 12904
+    },
+    {
+      "label": "benchmark",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+        "--manifest",
+        "/home/vboxuser/BackpressureOS/results/m3/pilot-001/manifests/quiet.csv",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/m3/pilot-001/quiet/benchmark.csv",
+        "--telemetry",
+        "/dev/shm/bpos-m3-12899-f4d79f80b2b04719a69830b602baa976",
+        "--worker-cpus",
+        "1",
+        "--generator-cpu",
+        "0",
+        "--capacity",
+        "8",
+        "--delay-ms",
+        "500",
+        "--require-controller"
+      ],
+      "pid": 12905
+    }
+  ],
+  "children": [
+    {
+      "label": "controller",
+      "pid": 12904,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    },
+    {
+      "label": "benchmark",
+      "pid": 12905,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    }
+  ],
+  "cleanup_errors": [],
+  "cleanup_passed": true,
+  "details": {
+    "learned_row_time_ns": 5329627769816
+  }
+}

@@ -1,0 +1,641 @@
+diff --git a/bpf/bpos_wire.h b/bpf/bpos_wire.h
+index 674e19b..bf77e41 100644
+--- a/bpf/bpos_wire.h
++++ b/bpf/bpos_wire.h
+@@ -6,6 +6,7 @@
+ #define BPOS_WEIGHT_SCALE 3000U
+ #define BPOS_EQUAL_WEIGHT 1000U
+ #define BPOS_SLICE_NS 1000000ULL
++#define BPOS_PUBLICATION_TTL_NS 250000000ULL
+ #define BPOS_MAP_WEIGHTS "/sys/fs/bpf/bpos_stage_weights"
+ #define BPOS_MAP_TASKS   "/sys/fs/bpf/bpos_stage_tids"
+ struct bpos_weight_vector {
+@@ -17,4 +18,43 @@ struct bpos_stage_entry {
+     __u32 stage;
+     __u32 reserved;
+ };
++/* The lock is a BTF-recognized top-level field. Userspace MUST use BPF_F_LOCK.
++ * Do not copy/update this map through an ordinary unlocked map update. */
++struct bpos_weight_state {
++    struct bpf_spin_lock lock;
++    __u32 present;
++    struct bpos_weight_vector value;
++};
++enum bpos_weight_reason {
++    BPOS_VALID = 0,
++    BPOS_NO_STAGE = 1,
++    BPOS_BAD_STAGE = 2,
++    BPOS_NO_PUBLICATION = 3,
++    BPOS_ZERO_TIME = 4,
++    BPOS_FUTURE = 5,
++    BPOS_STALE = 6,
++    BPOS_BAD_WEIGHT = 7,
++};
++/* One event per stopping callback: the tuple actually selected at running,
++ * followed by that execution's duration and custom-enqueue path marker. */
++struct bpos_run_event {
++    __u64 read_begin_ns;
++    __u64 read_ns;
++    __u64 start_ns;
++    __u64 stop_ns;
++    __u64 slice_ns;
++    __u64 remaining_slice_ns;
++    struct bpos_weight_vector publication;
++    __u32 tid;
++    __u32 stage;
++    __u32 cpu;
++    __u32 effective_weight;
++    __u32 reason;
++    __u32 custom_enqueue;
++    __u32 runnable;
++    __u32 present;
++};
++_Static_assert(sizeof(struct bpos_weight_vector) == 24, "weight vector ABI");
++_Static_assert(sizeof(struct bpos_weight_state) == 32, "weight state ABI");
++_Static_assert(sizeof(struct bpos_run_event) == 104, "run event ABI");
+ #endif
+diff --git a/bpf/scx_bpos.bpf.c b/bpf/scx_bpos.bpf.c
+index 9a1722b..a19a64a 100644
+--- a/bpf/scx_bpos.bpf.c
++++ b/bpf/scx_bpos.bpf.c
+@@ -19,7 +19,9 @@ struct {
+     __uint(type, BPF_MAP_TYPE_ARRAY);
+     __type(key, u32);
+     __type(value, u64);
+-    __uint(max_entries, 2); /* enqueue=0, running=1 */
++    /* enqueue, running, dispatch, moved, stopping, event drops,
++     * storage failures, running without custom enqueue */
++    __uint(max_entries, 8);
+ } counters SEC(".maps");
+ struct {
+     __uint(type, BPF_MAP_TYPE_HASH);
+@@ -30,10 +32,25 @@ struct {
+ struct {
+     __uint(type, BPF_MAP_TYPE_ARRAY);
+     __type(key, u32);
+-    __type(value, struct bpos_weight_vector);
++    __type(value, struct bpos_weight_state);
+     __uint(max_entries, 1);
+ } stage_weights SEC(".maps");
+-struct run_info { u64 start_ns; u32 charged_weight; u32 reserved; };
++struct {
++    __uint(type, BPF_MAP_TYPE_RINGBUF);
++    __uint(max_entries, 1 << 22);
++} run_events SEC(".maps");
++/* Validation instrumentation is opt-in through a one-entry config map. */
++struct {
++    __uint(type, BPF_MAP_TYPE_ARRAY);
++    __type(key, u32);
++    __type(value, u32);
++    __uint(max_entries, 1);
++} diagnostics SEC(".maps");
++struct run_info {
++    struct bpos_run_event event;
++    u32 queued;
++    u32 reserved;
++};
+ struct {
+     __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+     __type(key, int);
+@@ -47,26 +64,61 @@ static __always_inline u64 bump(u32 index)
+     if (!p) return 0;
+     return __sync_fetch_and_add(p, 1);
+ }
+-static __always_inline u32 weight_of(struct task_struct *p)
++static __always_inline void snapshot_weight(struct task_struct *p,
++                                            struct bpos_run_event *event)
+ {
+     u32 tid = BPF_CORE_READ(p, pid), zero = 0;
+     struct bpos_stage_entry *e = bpf_map_lookup_elem(&stage_by_tid, &tid);
+-    struct bpos_weight_vector *v = bpf_map_lookup_elem(&stage_weights, &zero);
+-    if (!e || !v) return BPOS_EQUAL_WEIGHT;
++    struct bpos_weight_state *state = bpf_map_lookup_elem(&stage_weights, &zero);
++    struct bpos_weight_vector v = {};
++    u32 present = 0;
++    event->tid = tid;
++    event->stage = BPOS_STAGES;
++    event->effective_weight = BPOS_EQUAL_WEIGHT;
++    event->read_begin_ns = bpf_ktime_get_ns();
++    if (state) {
++        /* Same lock as BPF_MAP_UPDATE_ELEM(BPF_F_LOCK). No helpers in here.
++         * The array element is never deleted/replaced. Copy the whole tuple
++         * once; all validation and charging use only this local snapshot. */
++        bpf_spin_lock(&state->lock);
++        present = state->present;
++        v = state->value;
++        bpf_spin_unlock(&state->lock);
++    }
++    event->publication = v;
++    event->present = present;
++    u64 now = bpf_ktime_get_ns();
++    event->read_ns = now;
++    if (!e) { event->reason = BPOS_NO_STAGE; return; }
+     /* A map value can change across helper calls. Keep one checked index. */
+     u32 stage = READ_ONCE(e->stage);
+-    if (stage >= BPOS_STAGES) return BPOS_EQUAL_WEIGHT;
+-    u64 now = bpf_ktime_get_ns();
+-    if (!v->updated_mono_ns || now < v->updated_mono_ns ||
+-        now - v->updated_mono_ns > 250000000ULL) return BPOS_EQUAL_WEIGHT;
+-    u32 w = v->stage[stage];
+-    return (w >= 150 && w <= 2700) ? w : BPOS_EQUAL_WEIGHT;
++    event->stage = stage;
++    if (stage >= BPOS_STAGES) { event->reason = BPOS_BAD_STAGE; return; }
++    if (!present) { event->reason = BPOS_NO_PUBLICATION; return; }
++    if (!v.updated_mono_ns) { event->reason = BPOS_ZERO_TIME; return; }
++    if (now < v.updated_mono_ns) { event->reason = BPOS_FUTURE; return; }
++    if (now - v.updated_mono_ns > BPOS_PUBLICATION_TTL_NS) {
++        event->reason = BPOS_STALE; return;
++    }
++    /* Reject the entire vector, so all stages use the same fallback policy. */
++    if (v.stage[0] < 150 || v.stage[0] > 2700 ||
++        v.stage[1] < 150 || v.stage[1] > 2700 ||
++        v.stage[2] < 150 || v.stage[2] > 2700 ||
++        v.stage[0] + v.stage[1] + v.stage[2] != BPOS_WEIGHT_SCALE) {
++        event->reason = BPOS_BAD_WEIGHT; return;
++    }
++    event->effective_weight = v.stage[stage];
++    event->reason = BPOS_VALID;
+ }
+ void BPF_STRUCT_OPS(bpos_enqueue, struct task_struct *p, u64 flags)
+ {
+     u64 count = bump(0);
+     if (count < 5)
+         bpf_printk("BackpressureOS enqueue callback tid=%u", BPF_CORE_READ(p, pid));
++    struct run_info *r = bpf_task_storage_get(&running_info, p, 0,
++                                              BPF_LOCAL_STORAGE_GET_F_CREATE);
++    if (r) r->queued = 1;
++    else bump(6);
+     u64 v = p->scx.dsq_vtime;
+     if (time_before(v, vtime_now - BPOS_SLICE_NS))
+         v = vtime_now - BPOS_SLICE_NS;
+@@ -74,7 +126,8 @@ void BPF_STRUCT_OPS(bpos_enqueue, struct task_struct *p, u64 flags)
+ }
+ void BPF_STRUCT_OPS(bpos_dispatch, s32 cpu, struct task_struct *prev)
+ {
+-    scx_bpf_dsq_move_to_local(BPOS_DSQ);
++    bump(2);
++    if (scx_bpf_dsq_move_to_local(BPOS_DSQ)) bump(3);
+ }
+ void BPF_STRUCT_OPS(bpos_running, struct task_struct *p)
+ {
+@@ -84,21 +137,35 @@ void BPF_STRUCT_OPS(bpos_running, struct task_struct *p)
+     struct run_info *r = bpf_task_storage_get(&running_info, p, 0,
+                                                BPF_LOCAL_STORAGE_GET_F_CREATE);
+     if (r) {
+-        r->start_ns = bpf_ktime_get_ns();
+-        r->charged_weight = weight_of(p);
+-    }
++        snapshot_weight(p, &r->event);
++        r->event.start_ns = bpf_ktime_get_ns();
++        r->event.cpu = bpf_get_smp_processor_id();
++        r->event.slice_ns = p->scx.slice;
++        r->event.custom_enqueue = r->queued;
++        r->queued = 0;
++        if (!r->event.custom_enqueue) bump(7);
++    } else bump(6);
+ }
+ void BPF_STRUCT_OPS(bpos_stopping, struct task_struct *p, bool runnable)
+ {
+     struct run_info *r = bpf_task_storage_get(&running_info, p, 0, 0);
+-    if (!r || !r->start_ns) return;
++    bump(4);
++    if (!r || !r->event.start_ns) return;
+     u64 now = bpf_ktime_get_ns();
+-    u64 ran = now > r->start_ns ? now - r->start_ns : 0;
++    u64 ran = now > r->event.start_ns ? now - r->event.start_ns : 0;
+     /* One run should be short; cap pathological intervals to bound arithmetic. */
+     if (ran > 1000000000ULL) ran = 1000000000ULL;
+-    u32 weight = r->charged_weight ? r->charged_weight : BPOS_EQUAL_WEIGHT;
++    u32 weight = r->event.effective_weight;
+     scx_bpf_task_set_dsq_vtime(p, p->scx.dsq_vtime + ran * BPOS_EQUAL_WEIGHT / weight);
+-    r->start_ns = 0;
++    u32 zero = 0;
++    u32 *enabled = bpf_map_lookup_elem(&diagnostics, &zero);
++    if (enabled && *enabled) {
++        r->event.stop_ns = now;
++        r->event.remaining_slice_ns = p->scx.slice;
++        r->event.runnable = runnable;
++        if (bpf_ringbuf_output(&run_events, &r->event, sizeof(r->event), 0)) bump(5);
++    }
++    r->event.start_ns = 0;
+ }
+ void BPF_STRUCT_OPS(bpos_enable, struct task_struct *p)
+ {
+diff --git a/crates/bpos-controller/src/main.rs b/crates/bpos-controller/src/main.rs
+index adb1a28..009f638 100644
+--- a/crates/bpos-controller/src/main.rs
++++ b/crates/bpos-controller/src/main.rs
+@@ -1,6 +1,6 @@
+ //! Rust feedback controller. Observes `/dev/shm` telemetry; optionally writes
+ //! one BPF weight-vector map value per tick. Dry-run requires no root/BPF.
+-use bpos_ipc::{mono_ns, process_cpu_ns, BpfMapFile, TelemetryMap, WeightVector, TELEMETRY_PATH, WEIGHTS_PATH};
++use bpos_ipc::{mono_ns, process_cpu_ns, WeightPublisher, TelemetryMap, WeightVector, TELEMETRY_PATH, WEIGHTS_PATH};
+ use bpos_policy::{Mode, Policy};
+ use std::fs::{self, File};
+ use std::io::{self, Write};
+@@ -60,7 +60,7 @@ fn open_telemetry(path: &PathBuf) -> io::Result<TelemetryMap> {
+ fn run() -> io::Result<()> {
+     let c = config()?;
+     let telemetry = open_telemetry(&c.telemetry)?;
+-    let map = if c.publish { Some(BpfMapFile::from_pinned(WEIGHTS_PATH)?) } else { None };
++    let map = if c.publish { Some(WeightPublisher::open(WEIGHTS_PATH)?) } else { None };
+     let mut policy = Policy::new(c.mode);
+     policy.frozen = c.frozen;
+     if let Some(parent) = c.output.parent().filter(|d| !d.as_os_str().is_empty()) { fs::create_dir_all(parent)?; }
+@@ -85,7 +85,7 @@ fn run() -> io::Result<()> {
+         if let Some(fd) = &map {
+             let vector = WeightVector { epoch, stage: weights, updated_mono_ns: now };
+             let begin = mono_ns();
+-            fd.update(&0u32, &vector)?;
++            fd.publish(vector)?;
+             update_us = (mono_ns() - begin) as f64 / 1000.0;
+             update_total_us += update_us;
+         }
+diff --git a/crates/bpos-ipc/src/lib.rs b/crates/bpos-ipc/src/lib.rs
+index 0b6620c..537c1d4 100644
+--- a/crates/bpos-ipc/src/lib.rs
++++ b/crates/bpos-ipc/src/lib.rs
+@@ -20,6 +20,7 @@ pub const TELEMETRY_MAGIC: u32 = 0x42504f53;
+ pub const ABI_VERSION: u32 = 1;
+ pub const WEIGHT_SCALE: u32 = 3000;
+ pub const EQUAL_WEIGHT: u32 = 1000;
++pub const PUBLICATION_TTL_NS: u64 = 250_000_000;
+ pub const SCHED_EXT: i32 = 7;
+ 
+ #[repr(C)]
+@@ -30,6 +31,51 @@ pub struct WeightVector {
+     pub updated_mono_ns: u64,
+ }
+ 
++/// Map ABI v2. `lock` mirrors the kernel's BTF bpf_spin_lock and is never
++/// accessed directly by userspace. Every live update/lookup uses BPF_F_LOCK.
++#[repr(C)]
++#[derive(Debug, Clone, Copy, Default)]
++pub struct WeightState {
++    lock: u32,
++    pub present: u32,
++    pub value: WeightVector,
++}
++impl WeightState {
++    pub fn new(value: WeightVector, present: bool) -> Self {
++        Self { lock: 0, present: u32::from(present), value }
++    }
++}
++
++/// Exact copy of bpos_run_event. All fields are integers; no padding bytes.
++#[repr(C)]
++#[derive(Debug, Clone, Copy, Default)]
++pub struct RunEvent {
++    pub read_begin_ns: u64,
++    pub read_ns: u64,
++    pub start_ns: u64,
++    pub stop_ns: u64,
++    pub slice_ns: u64,
++    pub remaining_slice_ns: u64,
++    pub publication: WeightVector,
++    pub tid: u32,
++    pub stage: u32,
++    pub cpu: u32,
++    pub effective_weight: u32,
++    pub reason: u32,
++    pub custom_enqueue: u32,
++    pub runnable: u32,
++    pub present: u32,
++}
++impl RunEvent {
++    pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
++        if bytes.len() != size_of::<Self>() {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "run event ABI mismatch"));
++        }
++        // SAFETY: checked size, no references/enums/padding, all bit patterns valid.
++        Ok(unsafe { bytes.as_ptr().cast::<Self>().read_unaligned() })
++    }
++}
++
+ #[repr(C)]
+ #[derive(Debug, Clone, Copy)]
+ pub struct StageEntry {
+@@ -215,8 +261,11 @@ const SYS_BPF: c_long = 280;
+ #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+ compile_error!("BPF syscall ABI currently supports only x86_64 and aarch64");
+ const BPF_MAP_UPDATE_ELEM: c_long = 2;
++const BPF_MAP_LOOKUP_ELEM: c_long = 1;
+ const BPF_MAP_DELETE_ELEM: c_long = 3;
+ const BPF_OBJ_GET: c_long = 7;
++const BPF_OBJ_GET_INFO_BY_FD: c_long = 15;
++const BPF_F_LOCK: u64 = 4;
+ 
+ #[repr(C)]
+ #[derive(Default)]
+@@ -224,38 +273,105 @@ struct BpfAttrMap { map_fd: u32, pad: u32, key: u64, value: u64, flags: u64 }
+ #[repr(C)]
+ #[derive(Default)]
+ struct BpfAttrObject { pathname: u64, bpf_fd: u32, file_flags: u32, path_fd: i32, pad: u32 }
++#[repr(C)]
++struct BpfAttrInfo { bpf_fd: u32, info_len: u32, info: u64 }
++/// Stable prefix; the kernel supports truncated info buffers.
++#[repr(C)]
++#[derive(Default, Clone, Copy)]
++struct BpfMapInfo {
++    map_type: u32, id: u32, key_size: u32, value_size: u32, max_entries: u32, map_flags: u32,
++}
+ fn bpf_call(cmd: c_long, arg: *const c_void, size: usize) -> io::Result<c_int> {
+     let ret = unsafe { syscall(SYS_BPF, cmd, arg, size) };
+     if ret < 0 { Err(io::Error::last_os_error()) } else { Ok(ret as c_int) }
+ }
+ 
+-pub struct BpfMapFile(File);
++pub struct BpfMapFile(File, BpfMapInfo);
+ impl BpfMapFile {
+     pub fn from_pinned(path: &str) -> io::Result<Self> {
+         let c = CString::new(path).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+         let arg = BpfAttrObject { pathname: c.as_ptr() as u64, ..BpfAttrObject::default() };
+         let fd = bpf_call(BPF_OBJ_GET, (&arg as *const BpfAttrObject).cast(), size_of::<BpfAttrObject>())?;
+         // SAFETY: SYS_bpf returns a new owned file descriptor on success.
+-        Ok(Self(unsafe { File::from_raw_fd(fd) }))
++        let file = unsafe { File::from_raw_fd(fd) };
++        let mut info = BpfMapInfo::default();
++        let attr = BpfAttrInfo { bpf_fd: fd as u32, info_len: size_of::<BpfMapInfo>() as u32,
++            info: (&mut info as *mut BpfMapInfo) as u64 };
++        bpf_call(BPF_OBJ_GET_INFO_BY_FD, (&attr as *const BpfAttrInfo).cast(), size_of::<BpfAttrInfo>())?;
++        Ok(Self(file, info))
+     }
+     pub fn update<K: Sized, V: Sized>(&self, key: &K, value: &V) -> io::Result<()> {
++        self.update_flags(key, value, 0)
++    }
++    fn update_flags<K: Sized, V: Sized>(&self, key: &K, value: &V, flags: u64) -> io::Result<()> {
++        if size_of::<K>() != self.1.key_size as usize || size_of::<V>() != self.1.value_size as usize {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "BPF map update ABI mismatch"));
++        }
+         let attr = BpfAttrMap { map_fd: self.0.as_raw_fd() as u32, key: (key as *const K) as u64,
+-            value: (value as *const V) as u64, ..BpfAttrMap::default() };
++            value: (value as *const V) as u64, flags, ..BpfAttrMap::default() };
+         bpf_call(BPF_MAP_UPDATE_ELEM, (&attr as *const BpfAttrMap).cast(), size_of::<BpfAttrMap>()).map(|_| ())
+     }
+     pub fn delete<K: Sized>(&self, key: &K) -> io::Result<()> {
++        if size_of::<K>() != self.1.key_size as usize {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "BPF map key ABI mismatch"));
++        }
+         let attr = BpfAttrMap { map_fd: self.0.as_raw_fd() as u32, key: (key as *const K) as u64,
+             ..BpfAttrMap::default() };
+         bpf_call(BPF_MAP_DELETE_ELEM, (&attr as *const BpfAttrMap).cast(), size_of::<BpfAttrMap>()).map(|_| ())
+     }
+ }
+ 
++/// The only supported writer for stage_weights. Rejects the old 24-byte map
++/// before touching it. The kernel takes the same lock as the BPF reader.
++pub struct WeightPublisher(BpfMapFile);
++impl WeightPublisher {
++    pub fn open(path: &str) -> io::Result<Self> {
++        let map = BpfMapFile::from_pinned(path)?;
++        if map.1.map_type != 2 || map.1.key_size != 4 || map.1.value_size != 32 || map.1.max_entries != 1 {
++            return Err(io::Error::new(io::ErrorKind::InvalidData,
++                "stage_weights ABI mismatch: detach old loader and recreate v2 maps"));
++        }
++        Ok(Self(map))
++    }
++    pub fn publish(&self, vector: WeightVector) -> io::Result<()> {
++        self.0.update_flags(&0u32, &WeightState::new(vector, true), BPF_F_LOCK)
++    }
++    /// Explicitly mark the permanent array slot as unpublished.
++    pub fn withdraw(&self, epoch: u32) -> io::Result<()> {
++        let value = WeightVector { epoch, stage: [EQUAL_WEIGHT; STAGES], updated_mono_ns: 0 };
++        self.0.update_flags(&0u32, &WeightState::new(value, false), BPF_F_LOCK)
++    }
++    pub fn read(&self) -> io::Result<WeightState> {
++        let key = 0u32;
++        let mut value = WeightState::default();
++        let attr = BpfAttrMap { map_fd: self.0.0.as_raw_fd() as u32, key: (&key as *const u32) as u64,
++            value: (&mut value as *mut WeightState) as u64, flags: BPF_F_LOCK, ..BpfAttrMap::default() };
++        bpf_call(BPF_MAP_LOOKUP_ELEM, (&attr as *const BpfAttrMap).cast(), size_of::<BpfAttrMap>())?;
++        Ok(value)
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+     #[test] fn abi_sizes() {
+         assert_eq!(size_of::<WeightVector>(), 24);
+         assert_eq!(size_of::<StageEntry>(), 8);
++        assert_eq!(size_of::<WeightState>(), 32);
++        assert_eq!(std::mem::offset_of!(WeightState, value), 8);
++        assert_eq!(std::mem::offset_of!(WeightVector, updated_mono_ns), 16);
++        assert_eq!(size_of::<RunEvent>(), 104);
++        assert_eq!(std::mem::offset_of!(RunEvent, publication), 48);
++        assert_eq!(std::mem::offset_of!(RunEvent, tid), 72);
++    }
++    #[test] fn run_event_decoding_checks_length_and_offsets() {
++        assert!(RunEvent::from_bytes(&[0; 103]).is_err());
++        let mut raw = [0u8; 104];
++        raw[48..52].copy_from_slice(&123u32.to_ne_bytes());
++        raw[84..88].copy_from_slice(&1500u32.to_ne_bytes());
++        let event = RunEvent::from_bytes(&raw).unwrap();
++        assert_eq!(event.publication.epoch, 123);
++        assert_eq!(event.effective_weight, 1500);
+     }
+     #[test] fn cpu_list_parsing() {
+         assert_eq!(parse_cpus("1, 2").unwrap(), vec![1,2]);
+diff --git a/crates/bpos-loader/Cargo.toml b/crates/bpos-loader/Cargo.toml
+index 6414c20..d9cb729 100644
+--- a/crates/bpos-loader/Cargo.toml
++++ b/crates/bpos-loader/Cargo.toml
+@@ -9,4 +9,4 @@ license = "MIT"
+ [dependencies]
+ bpos-ipc = { path = "../bpos-ipc" }
+ libbpf-rs = "=0.27.2"
+-ctrlc = "3.4"
++ctrlc = { version = "3.4", features = ["termination"] }
+diff --git a/crates/bpos-loader/src/main.rs b/crates/bpos-loader/src/main.rs
+index e100459..d9cbf42 100644
+--- a/crates/bpos-loader/src/main.rs
++++ b/crates/bpos-loader/src/main.rs
+@@ -1,76 +1,131 @@
+-//! Rust/libbpf-rs loader for the C/eBPF sched_ext implementation.
+-//! Requires root, bpffs, compatible Linux kernel and built BPF object.
+-use bpos_ipc::{EQUAL_WEIGHT, WeightVector, TASKS_PATH, WEIGHTS_PATH};
+-use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::Arc;
+-use libbpf_rs::{set_print, MapCore, MapFlags, ObjectBuilder, PrintLevel};
++//! Loader with owned-pin cleanup and optional per-execution kernel diagnostics.
++use bpos_ipc::{RunEvent, WeightState, WeightVector, EQUAL_WEIGHT, TASKS_PATH, WEIGHTS_PATH};
++use libbpf_rs::{set_print, MapCore, MapFlags, ObjectBuilder, PrintLevel, RingBufferBuilder};
++use std::cell::RefCell;
+ use std::error::Error;
+-use std::fs;
++use std::fs::{self, File};
++use std::io::{BufWriter, Write};
+ use std::os::unix::ffi::OsStrExt;
+ use std::path::PathBuf;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::Arc;
+ use std::thread;
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ fn bytes<T: Sized>(v: &T) -> &[u8] {
+-    // SAFETY: only called for repr(C), fully initialized PODs below.
++    // Only called with fully initialized integer-only, padding-free ABI types.
+     unsafe { std::slice::from_raw_parts((v as *const T).cast::<u8>(), std::mem::size_of::<T>()) }
+ }
++
++/// Only paths pinned successfully by this instance are owned. Declared before
++/// the struct_ops link, so error paths drop the link before removing pins.
++#[derive(Default)]
++struct Pins(Vec<&'static str>);
++impl Drop for Pins {
++    fn drop(&mut self) {
++        for path in &self.0 {
++            if let Err(e) = fs::remove_file(path) { eprintln!("bpos-loader: unpin {path}: {e}"); }
++        }
++    }
++}
++fn print_counters(obj: &libbpf_rs::Object) -> Result<(), Box<dyn Error>> {
++    let map = obj.maps().find(|m| m.name().as_bytes() == b"counters").ok_or("counters missing")?;
++    let mut values = [0u64; 8];
++    for (id, value) in values.iter_mut().enumerate() {
++        let raw = map.lookup(&(id as u32).to_ne_bytes(), MapFlags::ANY)?.ok_or("counter missing")?;
++        *value = u64::from_ne_bytes(raw.as_slice().try_into()?);
++    }
++    println!("[bpos-loader] enqueue_callbacks={} running_callbacks={} dispatch_callbacks={} moved={} stopping_callbacks={} event_drops={} storage_failures={} bypass_running={}",
++        values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]);
++    Ok(())
++}
+ fn run() -> Result<(), Box<dyn Error>> {
+-    let path = std::env::args().nth(1).map(PathBuf::from)
+-        .unwrap_or_else(|| "bpf/build/scx_bpos.bpf.o".into());
+-    if !path.exists() { return Err(format!("BPF object not found: {}. Run `make bpf` first.",path.display()).into()); }
+-    let mut builder = ObjectBuilder::default();
+-    let level = if std::env::var_os("BPOS_LIBBPF_DEBUG").is_some() {
+-        PrintLevel::Debug
+-    } else {
+-        PrintLevel::Warn
+-    };
+-    set_print(Some((level, |_, message| eprint!("{message}"))));
+-    let open = builder.open_file(&path)?;
+-    let mut obj = open.load()?;
+-    let key = 0u32.to_ne_bytes();
+-    let initial = WeightVector { epoch: 1, stage: [EQUAL_WEIGHT; 3], updated_mono_ns: 0 };
+-    // Pin and initialize maps before attaching. Unknown/stale weights mean equal weights.
+-    {
+-        let mut weights = obj.maps_mut().find(|m| m.name().as_bytes() == b"stage_weights")
+-            .ok_or("stage_weights BPF map missing")?;
+-        weights.update(&key, bytes(&initial), MapFlags::ANY)?;
+-        weights.pin(WEIGHTS_PATH)?;
++    let mut args = std::env::args().skip(1);
++    let path = args.next().map(PathBuf::from).unwrap_or_else(|| "bpf/build/scx_bpos.bpf.o".into());
++    let mut events_path = None;
++    while let Some(arg) = args.next() {
++        match arg.as_str() {
++            "--events" => events_path = Some(PathBuf::from(args.next().ok_or("--events needs a path")?)),
++            _ => return Err(format!("unknown loader argument: {arg}").into()),
++        }
+     }
+-    {
+-        let mut tids = obj.maps_mut().find(|m| m.name().as_bytes() == b"stage_by_tid")
+-            .ok_or("stage_by_tid BPF map missing")?;
+-        tids.pin(TASKS_PATH)?;
++    if !path.exists() { return Err(format!("BPF object missing: {}. Run make bpf.", path.display()).into()); }
++    if fs::read_to_string("/sys/kernel/sched_ext/state")?.trim() != "disabled" {
++        return Err("an existing sched_ext scheduler is active".into());
++    }
++    for name in [WEIGHTS_PATH, TASKS_PATH] {
++        if PathBuf::from(name).try_exists()? {
++            return Err(format!("existing pin {name}; investigate its owner first").into());
++        }
+     }
+-    let link = match (|| {
+-        let mut ops = obj.maps_mut().find(|m| m.name().as_bytes() == b"bpos_ops")
+-            .ok_or("bpos_ops struct_ops map missing")?;
+-        ops.attach_struct_ops().map_err(|e| -> Box<dyn Error> { Box::new(e) })
+-    })() {
+-        Ok(l) => l,
+-        Err(e) => { let _=fs::remove_file(WEIGHTS_PATH); let _=fs::remove_file(TASKS_PATH); return Err(e); }
+-    };
+-    println!("BackpressureOS ATTACHED (partial SCHED_EXT). Ctrl+C or stop this process to detach.");
+-    println!("Maps: {WEIGHTS_PATH}, {TASKS_PATH}");
+-    println!("Verify: cat /sys/kernel/sched_ext/state && cat /sys/kernel/sched_ext/root/ops");
+-    println!("Run: sudo cat /sys/kernel/tracing/trace_pipe  (look for BackpressureOS enqueue callback)");
+-    println!("Then run benchmark with --sched-ext to enroll only its three worker threads.");
+     let stopping = Arc::new(AtomicBool::new(false));
+     let stopper = Arc::clone(&stopping);
+     ctrlc::set_handler(move || stopper.store(true, Ordering::Relaxed))?;
++    let mut writer = events_path.map(|p| File::create_new(p).map(BufWriter::new)).transpose()?;
++    if let Some(csv) = &mut writer {
++        writeln!(csv, "read_begin_ns,read_ns,start_ns,stop_ns,slice_ns,remaining_slice_ns,epoch,w_a,w_b,w_c,updated_mono_ns,tid,stage,cpu,effective_weight,reason,custom_enqueue,runnable,present")?;
++    }
++    let writer = RefCell::new(writer);
++    let event_error = RefCell::new(None);
++    let level = if std::env::var_os("BPOS_LIBBPF_DEBUG").is_some() { PrintLevel::Debug } else { PrintLevel::Warn };
++    set_print(Some((level, |_, message| eprint!("{message}"))));
++    let mut obj = ObjectBuilder::default().open_file(&path)?.load()?;
++    let mut pins = Pins::default();
++    let key = 0u32.to_ne_bytes();
++    let initial = WeightState::new(WeightVector { epoch: 1, stage: [EQUAL_WEIGHT; 3], updated_mono_ns: 0 }, false);
++    {
++        let mut map = obj.maps_mut().find(|m| m.name().as_bytes() == b"stage_weights").ok_or("stage_weights missing")?;
++        map.update(&key, bytes(&initial), MapFlags::LOCK)?;
++        map.pin(WEIGHTS_PATH)?;
++        pins.0.push(WEIGHTS_PATH);
++        let mut map = obj.maps_mut().find(|m| m.name().as_bytes() == b"stage_by_tid").ok_or("stage_by_tid missing")?;
++        map.pin(TASKS_PATH)?;
++        pins.0.push(TASKS_PATH);
++    }
++    let map = obj.maps().find(|m| m.name().as_bytes() == b"diagnostics").ok_or("diagnostics missing")?;
++    map.update(&key, &u32::from(writer.borrow().is_some()).to_ne_bytes(), MapFlags::ANY)?;
++    drop(map);
++    let link = obj.maps_mut().find(|m| m.name().as_bytes() == b"bpos_ops")
++        .ok_or("bpos_ops missing")?.attach_struct_ops()?;
++    let events = obj.maps().find(|m| m.name().as_bytes() == b"run_events").ok_or("run_events missing")?;
++    let mut builder = RingBufferBuilder::new();
++    builder.add(&events, |raw| {
++        let result = (|| -> Result<(), Box<dyn Error>> {
++            let e = RunEvent::from_bytes(raw)?;
++            if let Some(csv) = writer.borrow_mut().as_mut() {
++                writeln!(csv, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
++                    e.read_begin_ns, e.read_ns, e.start_ns, e.stop_ns, e.slice_ns, e.remaining_slice_ns,
++                    e.publication.epoch, e.publication.stage[0], e.publication.stage[1], e.publication.stage[2],
++                    e.publication.updated_mono_ns, e.tid, e.stage, e.cpu, e.effective_weight, e.reason,
++                    e.custom_enqueue, e.runnable, e.present)?;
++            }
++            Ok(())
++        })();
++        if let Err(e) = result { *event_error.borrow_mut() = Some(e.to_string()); return -5; }
++        0
++    })?;
++    let ring = builder.build()?;
++    println!("BackpressureOS ATTACHED (partial SCHED_EXT), weight ABI v2 (BPF_F_LOCK).");
++    println!("Maps: {WEIGHTS_PATH}, {TASKS_PATH}");
++    let mut last = Instant::now();
+     while !stopping.load(Ordering::Relaxed) {
+-        thread::sleep(Duration::from_secs(1));
+-        let map = obj.maps().find(|m| m.name().as_bytes() == b"counters").ok_or("counters map missing")?;
+-        let counter = |id: u32| -> Result<u64, Box<dyn Error>> {
+-            let raw = map.lookup(&id.to_ne_bytes(), MapFlags::ANY)?.ok_or("counter lookup missing")?;
+-            if raw.len() != 8 { return Err("counter value must be u64".into()); }
+-            Ok(u64::from_ne_bytes(raw.as_slice().try_into()?))
+-        };
+-        println!("[bpos-loader] enqueue_callbacks={} running_callbacks={}", counter(0)?, counter(1)?);
++        if writer.borrow().is_some() {
++            let ret = ring.poll_raw(Duration::from_millis(100));
++            if ret < 0 && ret != -4 { return Err(format!("ring poll {ret}: {:?}", event_error.borrow()).into()); }
++        } else { thread::sleep(Duration::from_millis(100)); }
++        if last.elapsed() >= Duration::from_secs(1) {
++            print_counters(&obj)?;
++            last = Instant::now();
++            if fs::read_to_string("/sys/kernel/sched_ext/state")?.trim() != "enabled" {
++                return Err("scheduler detached unexpectedly".into());
++            }
++        }
+     }
+-    drop(link); // detach the scheduler before unpinning maps
+-    let _ = fs::remove_file(WEIGHTS_PATH);
+-    let _ = fs::remove_file(TASKS_PATH);
++    drop(link);
++    ring.consume()?;
++    if let Some(csv) = writer.borrow_mut().as_mut() { csv.flush()?; }
++    print_counters(&obj)?;
++    drop(pins);
+     println!("BackpressureOS unloaded");
+     Ok(())
+ }

@@ -1,0 +1,36 @@
+Offline reproduction of this series' reanalysis.json, cpu-share.png and
+settled-share-summary.csv. Run from the repository root. The existing raw
+trial directories remain inputs; choose a new destination directory.
+
+mkdir results/weight-step-summary-NEW
+taskset -c 4 /tmp/bpos-analysis-venv/bin/python scripts/analyze_weight_step.py \
+  results/post-reboot-backend-002/steps \
+  --plot results/weight-step-summary-NEW/cpu-share.png \
+  > results/weight-step-summary-NEW/reanalysis.json
+python3 - <<'PY'
+import csv, json
+from pathlib import Path
+root = Path('results/weight-step-summary-NEW')
+analysis = json.loads((root / 'reanalysis.json').read_text())
+assert all(trial['passed'] for trial in analysis.values())
+with (root / 'settled-share-summary.csv').open('x', newline='') as stream:
+    writer = csv.writer(stream)
+    writer.writerow(['trial', 'phase', 'stage', 'measured_share_percent',
+                     'target_share_percent', 'error_percentage_points',
+                     'worker_cpu_utilization'])
+    for trial, receipt in analysis.items():
+        for phase in receipt['phases']:
+            if 'shares' in phase:
+                for i, stage in enumerate('ABC'):
+                    writer.writerow([trial, phase['phase'], stage,
+                                     100 * phase['shares'][i],
+                                     100 * phase['expected_shares'][i],
+                                     phase['error_pp'][i], phase['cpu_utilization']])
+PY
+
+The plotting environment and versions are recorded in
+results/post-reboot-backend-001/analysis-requirements.txt. Recreate that environment
+if the temporary virtual environment is unavailable. The standalone figure is
+descriptive: pass/fail uses the analyzer's predefined settled intervals, not
+the display bins. There are 36 rows: three trials, four settled weight phases,
+three workers. Expiry is separately checked in reanalysis.json.

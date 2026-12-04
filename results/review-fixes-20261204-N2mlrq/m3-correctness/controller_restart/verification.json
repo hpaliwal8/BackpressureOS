@@ -1,0 +1,180 @@
+{
+  "passed": true,
+  "error": null,
+  "checks": {
+    "completed_planned_actions": true,
+    "controller_produced_rows": true,
+    "controller_unhealthy_is_equal": true,
+    "controller_backend_ok": true,
+    "controller-restarted_produced_rows": true,
+    "controller-restarted_unhealthy_is_equal": true,
+    "controller-restarted_backend_ok": true,
+    "controller_restart_cold_start": true,
+    "learned_unequal_before_fault": true,
+    "benchmark_trace_expected_status": true,
+    "benchmark_snapshot_coherence": true,
+    "benchmark_counters_monotonic": true,
+    "terminal_equal_observed": true
+  },
+  "actions": [
+    {
+      "kind": "spawn",
+      "mono_ns": 299290452029739,
+      "label": "controller",
+      "pid": 82666
+    },
+    {
+      "kind": "spawn",
+      "mono_ns": 299290456635069,
+      "label": "benchmark",
+      "pid": 82667
+    },
+    {
+      "kind": "telemetry_created",
+      "mono_ns": 299290467304797,
+      "inode": [
+        29,
+        693
+      ]
+    },
+    {
+      "kind": "learned_unequal",
+      "mono_ns": 299291007002748,
+      "row_time_ns": 299290996977783,
+      "weights": [
+        951,
+        964,
+        1085
+      ]
+    },
+    {
+      "kind": "signal",
+      "mono_ns": 299291007185606,
+      "label": "controller",
+      "pid": 82666,
+      "signal": 15
+    },
+    {
+      "kind": "spawn",
+      "mono_ns": 299291018481815,
+      "label": "controller-restarted",
+      "pid": 82672
+    }
+  ],
+  "telemetry": "/dev/shm/bpos-m3-82606-36bcc5c77d584ccb83882c38abcc21a9",
+  "capacity": 8,
+  "commands": [
+    {
+      "label": "controller",
+      "argv": [
+        "/tmp/bpos-fix-verify-5JmcfF1Z/checkout/target/release/bpos-controller",
+        "--telemetry",
+        "/dev/shm/bpos-m3-82606-36bcc5c77d584ccb83882c38abcc21a9",
+        "--csv",
+        "/tmp/bpos-fix-verify-5JmcfF1Z/m3-correctness/controller_restart/controller.csv",
+        "--backend",
+        "dry",
+        "--mode",
+        "full",
+        "--control-cpu",
+        "0",
+        "--interval-ms",
+        "20",
+        "--observation-ttl-ms",
+        "250",
+        "--max-seconds",
+        "50"
+      ],
+      "pid": 82666
+    },
+    {
+      "label": "benchmark",
+      "argv": [
+        "/tmp/bpos-fix-verify-5JmcfF1Z/checkout/target/release/bpos-benchmark",
+        "--manifest",
+        "/tmp/bpos-fix-verify-5JmcfF1Z/m3-correctness/manifests/controller_restart.csv",
+        "--csv",
+        "/tmp/bpos-fix-verify-5JmcfF1Z/m3-correctness/controller_restart/benchmark.csv",
+        "--telemetry",
+        "/dev/shm/bpos-m3-82606-36bcc5c77d584ccb83882c38abcc21a9",
+        "--worker-cpus",
+        "1",
+        "--generator-cpu",
+        "0",
+        "--capacity",
+        "8",
+        "--delay-ms",
+        "500",
+        "--require-controller"
+      ],
+      "pid": 82667
+    },
+    {
+      "label": "controller-restarted",
+      "argv": [
+        "/tmp/bpos-fix-verify-5JmcfF1Z/checkout/target/release/bpos-controller",
+        "--telemetry",
+        "/dev/shm/bpos-m3-82606-36bcc5c77d584ccb83882c38abcc21a9",
+        "--csv",
+        "/tmp/bpos-fix-verify-5JmcfF1Z/m3-correctness/controller_restart/controller-restarted.csv",
+        "--backend",
+        "dry",
+        "--mode",
+        "full",
+        "--control-cpu",
+        "0",
+        "--interval-ms",
+        "20",
+        "--observation-ttl-ms",
+        "250",
+        "--max-seconds",
+        "50"
+      ],
+      "pid": 82672
+    }
+  ],
+  "children": [
+    {
+      "label": "controller",
+      "pid": 82666,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    },
+    {
+      "label": "benchmark",
+      "pid": 82667,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    },
+    {
+      "label": "controller-restarted",
+      "pid": 82672,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    }
+  ],
+  "cleanup_errors": [],
+  "cleanup_passed": true,
+  "details": {
+    "learned_row_time_ns": 299290996977783,
+    "controller_cadence": {
+      "maximum_recorded_tick_gap_ns": 23904243,
+      "nominal_interval_ns": 20000000,
+      "interpretation": "Measured VM scheduling/call/I/O cadence; no hard 20ms scheduling guarantee."
+    },
+    "controller-restarted_cadence": {
+      "maximum_recorded_tick_gap_ns": 21244980,
+      "nominal_interval_ns": 20000000,
+      "interpretation": "Measured VM scheduling/call/I/O cadence; no hard 20ms scheduling guarantee."
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{"label": "select-constants", "argv": ["python3", "scripts/select_calibration.py", "--plan", "results/m4-calibration-003/plan.json", "--output", "results/m4-calibration-003/selected-constants.json"], "time_ns": 7530466609227}
+{"label": "overhead-runs", "argv": ["python3", "results/m5-overhead-001/driver.py"], "time_ns": 7530640584678}
+{"label": "overhead-analysis", "argv": ["python3", "scripts/analyze_overhead.py", "--runs", "results/m5-overhead-001", "--output", "results/m5-overhead-001/analysis"], "time_ns": 7711115975401}
+{"label": "prepare-pilot", "argv": ["python3", "scripts/prepare_campaign.py", "--role", "pilot", "--blocks", "3", "--constants", "results/m4-calibration-003/selected-constants.json", "--output", "results/m5-variance-pilot-001"], "time_ns": 7712616215603}
+{"label": "variance-pilot", "argv": ["python3", "scripts/run_campaign.py", "--plan", "results/m5-variance-pilot-001/plan.json"], "time_ns": 7712733435404}
+{"label": "choose-repetitions", "argv": ["python3", "scripts/plan_repetitions.py", "--plan", "results/m5-variance-pilot-001/plan.json", "--output", "results/m5-variance-pilot-001/repetition-plan.json"], "time_ns": 8097361689632}
+{"label": "prepare-evaluation", "argv": ["python3", "scripts/prepare_campaign.py", "--role", "evaluation", "--blocks", "30", "--constants", "results/m4-calibration-003/selected-constants.json", "--output", "results/m5-evaluation-001"], "time_ns": 8097428170738}
+{"label": "held-out-evaluation", "argv": ["python3", "scripts/run_campaign.py", "--plan", "results/m5-evaluation-001/plan.json"], "time_ns": 8098047337938}

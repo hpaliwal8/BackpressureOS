@@ -1,0 +1,144 @@
+{
+  "passed": true,
+  "error": null,
+  "checks": {
+    "completed_planned_actions": true,
+    "controller_produced_rows": true,
+    "controller_unhealthy_is_equal": true,
+    "controller_backend_ok": true,
+    "learned_unequal_before_fault": true,
+    "benchmark_trace_expected_status": true,
+    "source_fault_fallback": true,
+    "source_fault_deadline": true,
+    "source_recovers_after_resume": true,
+    "terminal_equal_observed": true
+  },
+  "actions": [
+    {
+      "kind": "spawn",
+      "mono_ns": 5113579727060,
+      "label": "controller",
+      "pid": 12480
+    },
+    {
+      "kind": "spawn",
+      "mono_ns": 5113581883602,
+      "label": "benchmark",
+      "pid": 12481
+    },
+    {
+      "kind": "telemetry_created",
+      "mono_ns": 5113593137391,
+      "inode": [
+        29,
+        12
+      ]
+    },
+    {
+      "kind": "learned_unequal",
+      "mono_ns": 5114123684801,
+      "row_time_ns": 5114122828676,
+      "weights": [
+        949,
+        967,
+        1084
+      ]
+    },
+    {
+      "kind": "signal",
+      "mono_ns": 5114123811509,
+      "label": "benchmark",
+      "pid": 12481,
+      "signal": 19
+    },
+    {
+      "kind": "signal",
+      "mono_ns": 5114644552129,
+      "label": "benchmark",
+      "pid": 12481,
+      "signal": 18
+    }
+  ],
+  "telemetry": "/dev/shm/bpos-m3-12374-a6ca53055041461387cdb2660eac8d35",
+  "capacity": 8,
+  "commands": [
+    {
+      "label": "controller",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+        "--telemetry",
+        "/dev/shm/bpos-m3-12374-a6ca53055041461387cdb2660eac8d35",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/source_stop/controller.csv",
+        "--backend",
+        "dry",
+        "--mode",
+        "full",
+        "--control-cpu",
+        "0",
+        "--interval-ms",
+        "20",
+        "--observation-ttl-ms",
+        "250",
+        "--max-seconds",
+        "50"
+      ],
+      "pid": 12480
+    },
+    {
+      "label": "benchmark",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+        "--manifest",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/manifests/source_stop.csv",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/source_stop/benchmark.csv",
+        "--telemetry",
+        "/dev/shm/bpos-m3-12374-a6ca53055041461387cdb2660eac8d35",
+        "--worker-cpus",
+        "1",
+        "--generator-cpu",
+        "0",
+        "--capacity",
+        "8",
+        "--delay-ms",
+        "500",
+        "--require-controller"
+      ],
+      "pid": 12481
+    }
+  ],
+  "children": [
+    {
+      "label": "controller",
+      "pid": 12480,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    },
+    {
+      "label": "benchmark",
+      "pid": 12481,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    }
+  ],
+  "cleanup_errors": [],
+  "cleanup_passed": true,
+  "details": {
+    "learned_row_time_ns": 5114122828676,
+    "stop_ns": 5114123811509,
+    "resume_ns": 5114644552129,
+    "source_fault_fallback": {
+      "fallback_all_due_ticks_equal": true,
+      "fallback_within_one_nominal_tick": true,
+      "fallback_first_tick_lateness_ns": 9675373,
+      "fallback_due_tick_count": 14
+    }
+  }
+}

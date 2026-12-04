@@ -1,0 +1,119 @@
+{
+  "passed": true,
+  "error": null,
+  "checks": {
+    "completed_planned_actions": true,
+    "controller_produced_rows": true,
+    "controller_unhealthy_is_equal": true,
+    "controller_backend_ok": true,
+    "learned_unequal_before_fault": true,
+    "benchmark_trace_expected_status": true,
+    "terminal_equal_observed": true
+  },
+  "actions": [
+    {
+      "kind": "spawn",
+      "mono_ns": 5087152142060,
+      "label": "controller",
+      "pid": 12379
+    },
+    {
+      "kind": "spawn",
+      "mono_ns": 5087154038351,
+      "label": "benchmark",
+      "pid": 12380
+    },
+    {
+      "kind": "telemetry_created",
+      "mono_ns": 5087164190641,
+      "inode": [
+        29,
+        7
+      ]
+    },
+    {
+      "kind": "learned_unequal",
+      "mono_ns": 5087701764591,
+      "row_time_ns": 5087692754343,
+      "weights": [
+        938,
+        1017,
+        1045
+      ]
+    }
+  ],
+  "telemetry": "/dev/shm/bpos-m3-12374-eb53d5e4ea454300bd7db85677479d34",
+  "capacity": 8,
+  "commands": [
+    {
+      "label": "controller",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+        "--telemetry",
+        "/dev/shm/bpos-m3-12374-eb53d5e4ea454300bd7db85677479d34",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/replay_a/controller.csv",
+        "--backend",
+        "dry",
+        "--mode",
+        "full",
+        "--control-cpu",
+        "0",
+        "--interval-ms",
+        "20",
+        "--observation-ttl-ms",
+        "250",
+        "--max-seconds",
+        "50"
+      ],
+      "pid": 12379
+    },
+    {
+      "label": "benchmark",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+        "--manifest",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/manifests/paired.csv",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/replay_a/benchmark.csv",
+        "--telemetry",
+        "/dev/shm/bpos-m3-12374-eb53d5e4ea454300bd7db85677479d34",
+        "--worker-cpus",
+        "1",
+        "--generator-cpu",
+        "0",
+        "--capacity",
+        "8",
+        "--delay-ms",
+        "500",
+        "--require-controller"
+      ],
+      "pid": 12380
+    }
+  ],
+  "children": [
+    {
+      "label": "controller",
+      "pid": 12379,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    },
+    {
+      "label": "benchmark",
+      "pid": 12380,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    }
+  ],
+  "cleanup_errors": [],
+  "cleanup_passed": true,
+  "details": {
+    "learned_row_time_ns": 5087692754343
+  }
+}

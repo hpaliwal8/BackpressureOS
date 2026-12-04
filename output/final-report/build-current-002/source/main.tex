@@ -1,0 +1,302 @@
+\documentclass[letterpaper,twocolumn,10pt]{article}
+% The supplied style loads breakurl before hyperref; XeTeX needs it earlier.
+\usepackage{hyperref}
+\usepackage{iftex}
+\ifXeTeX
+% breakurl's PostScript specials are incompatible with XeTeX; hyperref/url
+% already provide the native PDF links. Preserve the supplied style verbatim.
+\makeatletter\@namedef{ver@breakurl.sty}{}\makeatother
+\fi
+\usepackage{usenix2019_v3}
+% Tectonic/XeTeX lacks the pdfTeX-only spacing/kerning microtype features.
+\microtypesetup{spacing=false,kerning=false}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\hypersetup{hidelinks,pdftitle={BackpressureOS: Final Report Draft},pdfauthor={Hitansh Paliwal}}
+\pagestyle{plain}
+
+% DRAFT: retain this banner until the report has been rendered, checked at
+% <=5 pages INCLUDING references, and reviewed against final raw receipts.
+\newcommand{\pending}[1]{\textbf{[PENDING: #1]}}
+
+\begin{document}
+\date{}
+\title{\Large\bf BackpressureOS: Adaptive Pipeline Scheduling\\Final Report Draft}
+\author{{\rm Hitansh Paliwal}\\CSE 506 Operating Systems\\November 30, 2026}
+\maketitle
+
+\noindent\fbox{\parbox{0.93\columnwidth}{\textbf{DRAFT---NOT READY FOR SUBMISSION.}
+M4 calibration, M5 evaluation, and final review remain open.\\
+\textbf{Required Zoom recording link:}\\
+\pending{insert accessible recording URL; verify instructor access}.}}
+
+\begin{abstract}
+BackpressureOS is a Rust pipeline and feedback controller coupled to a custom
+Linux \texttt{sched\_ext} scheduler. It investigates whether adapting worker
+preferences to computation cost and queue pressure reduces unfinished work
+when a pipeline bottleneck moves. Coherent live weight publication and
+CPU-allocation response have been verified on an ARM64 VirtualBox guest.
+Three current-build weight-step trials had a worst settled allocation error of
+0.311 percentage points. Fixed-work replay, observation-health checks, and
+integration of all seven comparison conditions have passed recorded gates.
+Static/frozen calibration and held-out performance evaluation remain pending.
+No adaptive pipeline performance benefit is established by this draft.
+\end{abstract}
+
+\section{Motivation and research questions}
+A lossless pipeline has one worker per stage, $A\rightarrow B\rightarrow C$,
+with bounded blocking queues. When a queue fills, ordinary Linux scheduling
+already stops the blocked producer. The opportunity for a custom policy is
+therefore competition among runnable workers: favoring a useful stage before
+blocking alone resolves congestion. Relative preferences do not reserve CPU
+capacity, and an underloaded pipeline may have little to gain.
+
+The project separates three questions. H1 compares adaptive measured costs
+with calibrated fixed weights inside the same scheduler. H2 compares live
+queue correction with both cost-only control and a calibrated fixed downstream
+multiplier. H3 applies the same controller through \texttt{sched\_ext} and
+ordinary Linux per-thread nice. Equal-weight \texttt{bpos} versus default Linux
+is an additional mechanism control. Matching numerical weights across different
+schedulers does not make their service allocation equivalent.
+
+Verified contributions include coherent userspace-to-BPF publication with
+measured allocation response, fixed-work replay, observation-health validation,
+and integration of both scheduling backends. Controlled performance comparisons
+remain pending. The policy is a heuristic;
+there is no throughput-optimality, fairness, or stability proof.
+
+\section{System and implementation}
+\paragraph{Workload.}
+Each request retains a three-stage operation-count vector assigned at intended
+arrival. The vectors are proportional to $(2,3,4)$, $(4,2,3)$, and $(3,4,2)$:
+total work stays fixed while the expensive stage changes. A generated CSV
+manifest stores request ID, phase, relative arrival time, and exact iteration
+counts. Compared conditions replay identical bytes and record their SHA-256.
+Calibration is performed separately; individual conditions do not recalibrate
+the computation loop. Intended arrivals are saved before execution, and
+latency includes waiting outside the bounded ingress queue. Completion and
+stage-local transition logs retain evidence for finite runs and failures.
+
+\paragraph{Policy.}
+Every 20 ms, the controller estimates stage cost $\hat c_i$ from computation
+CPU-time and completion-count deltas. Computation timing ends before a worker
+waits to push downstream. For queue capacity $K$, queue occupancy $q_i$, and
+held indicator $h_i$, the full policy uses
+\begin{align}
+x_i &= \operatorname{clip}((q_i+h_i)/(K+1),0,1),\quad x_3=0,\\
+s_i &= \hat c_i\operatorname{clip}(1+x_i-x_{i+1},0.5,2),\\
+p_i &= 0.05+0.85s_i/\textstyle\sum_j s_j.
+\end{align}
+Separate 100 ms exponential time constants smooth costs and weights using
+actual elapsed time. Integer quantization preserves total weight 3000.
+Equal weights are $(1000,1000,1000)$. Cost-only removes the queue multiplier;
+frozen uses fixed multipliers while still adapting costs. Static uses a
+configured fixed weight vector after observation/startup qualification.
+Calibration of static weights and frozen multipliers remains pending.
+
+\paragraph{Kernel mechanism and publication.}
+Linux \texttt{sched\_ext} permits BPF scheduler callbacks~\cite{schedext}.
+The global virtual-time dispatch queue is inherited from
+\texttt{scx\_simple}~\cite{simple}. Project changes enroll worker TIDs only,
+map stages to weights, snapshot runtime/weight at execution boundaries, and
+instrument actual dispatches. Partial switching keeps other tasks under
+their ordinary scheduling class. Stopping charges elapsed execution time
+in inverse proportion to the weight saved at running.
+
+The one-slot weight map has a 32-byte value: BPF spin lock, presence flag,
+epoch, three weights, and monotonic publication time. Userspace updates and
+inspection use \texttt{BPF\_F\_LOCK}; the BPF reader copies the entire tuple
+under the same lock. Mutual exclusion and lock ordering, rather than the epoch
+alone, establish coherence on ARM64. All writers must follow this protocol.
+Whole-vector validation rejects out-of-range weights, sums other than 3000,
+absent publication, and zero, future, or more-than-250-ms-old timestamps.
+Fallback weights are equal. Expiry is checked when a running callback reads
+the map; an execution retains its saved weight until stopping~\cite{publication}.
+
+The custom enqueue path assigns 1 ms, but other dispatch paths can bypass it.
+Current publication stress measured a 1.995 ms median custom-path runtime.
+Assigned slices are therefore not measurements of actual execution length.
+The separate loader uses \texttt{libbpf-rs} 0.27.2~\cite{libbpfrs}; owned-pin
+cleanup follows detachment and finite runners preserve exit/cleanup receipts.
+
+\paragraph{Observations and alternate backend.}
+One mutex protects queues, held states, computation counters, and worker
+states. The observer reads real thread identities and operating-system state;
+a timer tick alone is insufficient to declare observations healthy. Snapshot
+payloads and sequence operations are sequentially consistent. Equal even
+sequence values around a read establish a coherent snapshot under the
+single-writer contract; separate-process traces additionally check logged
+queue, held-job, timestamp, and cost-age fields~\cite{pipelinevalidation}.
+Generation IDs, process start times, mapping inode identity, and observation
+age let the controller reject dead, replaced, or stale sources. Fresh idle
+observations preserve estimates; unhealthy input selects equal output on the
+control cadence. Recorded fault tests cover restart, idle/blocked workers,
+stalls, source death, and terminal acknowledgement after backend cleanup.
+
+The nice backend converts each requested weight to the nearest kernel nice
+table entry in log-weight distance, anchoring weight 1000 to nice 0's weight
+1024. It applies and reads back per-thread priorities, tracking TID start
+identity. Raising priority, including restoration to nice 0, can require
+privilege. Discrete conversion and fair-class scheduling change the mechanism;
+this is an H3 comparison, not a claim of equivalent allocation.
+
+\section{Verified mechanism results: M0--M2}
+The recorded environment is an ARM64 Ubuntu 26.04.1 VirtualBox guest with six
+vCPUs, Linux \texttt{7.0.0-43-generic}, matching Ubuntu source
+\texttt{7.0.0-43.43}, Rust/Cargo 1.100.0, and Clang/LLD 21.1.8.
+M0 rebuilt the userspace workspace, BPF object, and separate loader, passed
+the nine baseline tests, and completed 75 requests under both Linux and
+\texttt{bpos}. Scheduler cleanup passed and the November 13 evidence stayed
+unchanged. These underloaded callback checks used independently calibrated
+work and do not support a performance comparison~\cite{m0}.
+
+After rebuilding the current backend, M1 stress made 25,290 alternating
+publications (25,541 total) and checked 6,101
+kernel execution records. There were no observed mixed tuples or dropped
+events. Both unequal vectors reached all stages. Invalid weights and sums,
+missing registrations, invalid stages, absent publication, and invalid or
+expired timestamps selected equal fallback in their tested windows. The first
+stale read after the single unequal publication was at 250.406 ms.
+Stress supports the lock argument; it cannot enumerate all interleavings.
+The current series passed cleanup~\cite{backendreverify}. Earlier M1/M2
+archives, including an intentional interruption, remain evidence for their
+historical builds rather than the updated sources~\cite{publication,m2}.
+
+M2 used three independent continuously busy workers on guest CPU 1, with the
+publisher, loader, and monitor on CPU 0. There were no pipeline queues. Each
+of three fresh process/loader lifetimes applied equal, favor-A, favor-B, then
+equal weights, five seconds per phase. The protocol excluded the first second
+of each phase and required every settled share to lie within five percentage
+points of its normalized weight; aggregate service had to exceed 80\% of one
+guest CPU. Service came from POSIX thread CPU clocks sampled about every
+20 ms, with interpolation at settled interval boundaries~\cite{backendreverify}.
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Trial & A favored & B favored & Max. error\\
+\midrule
+1 & 49.830\% & 49.821\% & 0.179 pp\\
+2 & 49.717\% & 49.689\% & 0.311 pp\\
+3 & 49.940\% & 49.749\% & 0.251 pp\\
+\bottomrule
+\end{tabular}
+\caption{Current-backend M2 revalidation. Favored-stage target: 50\%; each other stage:
+25\%. Maximum error covers all stages in all four settled phases per trial.
+Raw data: \protect\path{results/current-backend-001/steps/settled-shares.csv}.}
+\label{tab:allocation}
+\end{table}
+
+All trials passed the prespecified criteria. Settled samples showed runnable
+workers on the chosen CPU under policy 7; kernel stopping records also showed
+runnable workers. Attachment held, diagnostics reported no drops or storage
+failures, and every trial detached cleanly. Worst error was 0.311 percentage
+points (Table~\ref{tab:allocation}). These results establish mechanism response
+on this guest, not end-to-end adaptive performance.
+
+\section{Pipeline validation and evaluation status}
+The primary metric is unfinished offered-request area in the 1.5 s window
+after each arrival-phase transition $t_k$. For intended arrival $a_j$,
+completion $d_j$, $W=1.5$ s, and $[z]_+=\max(z,0)$,
+\begin{equation}
+A_k=\sum_j[\min(d_j,t_k+W)-\max(a_j,t_k)]_+.
+\end{equation}
+This includes carry-in requests, carry-out portions, and ingress waiting.
+Transition origins come from the offered trace, not stage completion times.
+Stage-local cohort observations explain lag but do not move the primary
+windows. Separately, full drained-trace area equals $\sum_j(d_j-a_j)$.
+The analyzer implements direct clipping and an independent event sweep,
+rejects inconsistent identities/work, and classifies incomplete traces without
+substituting completed-only performance. Units are request$\cdot$ms.
+
+The intended experiment matrix has quiet, contended, and queue-building
+regimes. Manifest identity, queue capacity, CPU placement, cadence, and
+instrumentation must match across conditions. Separate calibration chooses
+static/frozen controls and workload regimes before held-out trials. Paired
+condition order is randomized. Whole runs, not requests within one run, are
+experimental replicates; the pilot must fix the repetition count before
+evaluation. H1, H2, H3, and the equal-weight mechanism control require separate
+paired effects and uncertainty. Negative, failed, timed-out, and inconclusive
+runs remain part of the record.
+
+\paragraph{M3: replay and observation gates passed.}
+Correctness-004 passed nine cases, including identical replay, fresh idle,
+blocking, frozen observations, stopped/killed sources, restarts, and abort
+preservation. Separate-process snapshot joins and exact cumulative-counter
+checks passed. Pilot-002 used 40/105/160 requests/s, five-second phases and
+3.6 million operations/request. At least two workers were OS-runnable in
+23.8/62.0/85.3\% of snapshots; full queues appeared in 0/2.5/95.8\%.
+The contended regime occasionally fills its ingress queue; only the quiet
+run is queue-free. Actual CPU and runnable-delay counters advanced without
+changing kernel settings. These are diagnostic regimes, not policy-effect
+estimates~\cite{pipelinevalidation}.
+
+\paragraph{M4: integration passed; calibration pending.}
+Integration-002 passed seven same-manifest conditions: Linux, equal, static,
+cost-only, frozen, full, and nice. Checks link BPF publications to kernel
+consumption, record worker identity/policy/CPU and service, verify nice
+readback, and require terminal cleanup. Two controller-death fault checks also
+passed; their workloads remain failed, without performance summaries.
+Calibration-002 stopped on a genuine 19,417 ns terminal CPU-counter regression:
+an older final sample could overwrite a newer observation. Sampling final OS
+accounting inside the authoritative mutex fixed the race. Current M3 and M4
+revalidation passed; fresh calibration-003 is underway, with no selected
+constants yet. Failed calibration and fault trials remain engineering evidence,
+not performance results~\cite{integrationvalidation}.
+
+\noindent\pending{M4: complete fresh static/frozen calibration and freeze selected constants.}\\
+\pending{M5: insert held-out sample sizes, paired 1.5 s area effects and
+confidence intervals, latency/throughput results, figures, failures, and
+control/observer/kernel overhead.}
+
+CPU service, runnable delay, queue trajectories, cohort lag, and observed-to-
+published-to-consumed timing should explain any effects. Controller CPU time
+and update latency alone do not measure all instrumentation cost. Diagnostic
+on/off runs and whole-workload effects must quantify that cost before a
+performance conclusion is made. No H1--H3 outcome is assigned in this draft.
+
+\section{Tradeoffs, limitations, and reproducibility}
+The global queue and bounded heuristic are simple and inspectable, but do not
+provide CPU reservations or a stability guarantee. Queue blocking can remove
+the competition the policy seeks to influence. Sequential observations and
+mutex contention may perturb workers; kernel runnable-delay counters update
+at scheduling events rather than continuously. Optional kernel event logging
+also adds overhead. A native-Linux result cannot be inferred from this VM:
+host scheduling, shared resources, and guest accounting affect measurements.
+
+Raw receipts include commands, source revision and dirty-source archive,
+binary hashes, configuration, timestamps, and cleanup. Cited M0--M4 receipts
+identify their tested builds; future performance figures must be regenerated
+from preserved held-out data. Build commands are \texttt{cargo build --release
+--workspace}, \texttt{make bpf}, and \texttt{make loader}; the latter two use
+the matching kernel environment. \texttt{scripts/weight\_step.py} reproduces
+mechanism checks. \texttt{scripts/run\_pipeline.py} runs a finite manifest-based
+condition; \texttt{docs/DEMO\_RUNBOOK.md} describes the live demonstration.
+Each run needs a new output directory and appropriate privileged access.
+
+Current evidence supports coherent updates, reproducible guest-CPU allocation,
+observation health and actuator integration. Whether the full controller
+improves pipeline response remains open until calibration and held-out analysis
+complete.
+
+\section{Provenance and delivery status}
+The GPL-2.0 BPF foundation and virtual-time queue derive from Linux v6.17
+\texttt{scx\_simple}, credited to Meta Platforms, Tejun Heo, and David
+Vernet~\cite{simple}. Project modifications add stage-aware policy integration,
+worker enrollment, coherent publication, execution diagnostics, the Rust
+pipeline/controller, replay, and validation tools. ChatGPT/Codex assisted with
+implementation, debugging, validation execution, analysis, and report drafting.
+The student must understand, independently verify, and review these materials.
+
+The private repository is \url{https://github.com/hpaliwal8/BackpressureOS};
+the URL alone does not grant instructor access. \pending{confirm the reviewed
+implementation/evidence revision and instructor access arrangement.}
+\pending{render and visually inspect the final PDF at no more than five pages,
+including references; record a real Zoom demo of no more than five minutes;
+replace the first-page link placeholder and verify access; obtain user review.}
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}

@@ -1,0 +1,126 @@
+{
+  "passed": true,
+  "error": null,
+  "checks": {
+    "completed_planned_actions": true,
+    "controller_produced_rows": true,
+    "controller_unhealthy_is_equal": true,
+    "controller_backend_ok": true,
+    "learned_unequal_before_fault": true,
+    "benchmark_trace_expected_status": true,
+    "benchmark_snapshot_coherence": true,
+    "benchmark_counters_monotonic": true,
+    "terminal_equal_observed": true
+  },
+  "actions": [
+    {
+      "kind": "spawn",
+      "mono_ns": 299257474175176,
+      "label": "controller",
+      "pid": 82612
+    },
+    {
+      "kind": "spawn",
+      "mono_ns": 299257475570100,
+      "label": "benchmark",
+      "pid": 82613
+    },
+    {
+      "kind": "telemetry_created",
+      "mono_ns": 299257475604902,
+      "inode": [
+        29,
+        686
+      ]
+    },
+    {
+      "kind": "learned_unequal",
+      "mono_ns": 299258024418588,
+      "row_time_ns": 299258016482917,
+      "weights": [
+        955,
+        998,
+        1047
+      ]
+    }
+  ],
+  "telemetry": "/dev/shm/bpos-m3-82606-dbf2af23de2c48929e62ff9b6570eda2",
+  "capacity": 8,
+  "commands": [
+    {
+      "label": "controller",
+      "argv": [
+        "/tmp/bpos-fix-verify-5JmcfF1Z/checkout/target/release/bpos-controller",
+        "--telemetry",
+        "/dev/shm/bpos-m3-82606-dbf2af23de2c48929e62ff9b6570eda2",
+        "--csv",
+        "/tmp/bpos-fix-verify-5JmcfF1Z/m3-correctness/replay_a/controller.csv",
+        "--backend",
+        "dry",
+        "--mode",
+        "full",
+        "--control-cpu",
+        "0",
+        "--interval-ms",
+        "20",
+        "--observation-ttl-ms",
+        "250",
+        "--max-seconds",
+        "50"
+      ],
+      "pid": 82612
+    },
+    {
+      "label": "benchmark",
+      "argv": [
+        "/tmp/bpos-fix-verify-5JmcfF1Z/checkout/target/release/bpos-benchmark",
+        "--manifest",
+        "/tmp/bpos-fix-verify-5JmcfF1Z/m3-correctness/manifests/paired.csv",
+        "--csv",
+        "/tmp/bpos-fix-verify-5JmcfF1Z/m3-correctness/replay_a/benchmark.csv",
+        "--telemetry",
+        "/dev/shm/bpos-m3-82606-dbf2af23de2c48929e62ff9b6570eda2",
+        "--worker-cpus",
+        "1",
+        "--generator-cpu",
+        "0",
+        "--capacity",
+        "8",
+        "--delay-ms",
+        "500",
+        "--require-controller"
+      ],
+      "pid": 82613
+    }
+  ],
+  "children": [
+    {
+      "label": "controller",
+      "pid": 82612,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    },
+    {
+      "label": "benchmark",
+      "pid": 82613,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    }
+  ],
+  "cleanup_errors": [],
+  "cleanup_passed": true,
+  "details": {
+    "learned_row_time_ns": 299258016482917,
+    "controller_cadence": {
+      "maximum_recorded_tick_gap_ns": 23951729,
+      "nominal_interval_ns": 20000000,
+      "interpretation": "Measured VM scheduling/call/I/O cadence; no hard 20ms scheduling guarantee."
+    }
+  }
+}

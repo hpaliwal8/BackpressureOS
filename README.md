@@ -2,125 +2,91 @@
 
 **Stony Brook University · CSE 506 · Fall 2026**
 
-A research prototype studying whether adaptive CPU allocation improves progress in **lossless, three-stage pipelines** with moving processing costs. Uses a **Rust benchmark and feedback controller** plus a **C/eBPF `sched_ext` CPU scheduler**, loaded by a small **Rust `libbpf-rs` program**.
+A research prototype studying adaptive CPU allocation in a lossless, three-stage pipeline with moving processing costs. A Rust benchmark and controller use a C/eBPF `sched_ext` scheduler loaded through Rust `libbpf-rs`.
 
-> **Status — November 13 callback milestone verified; research experiments pending.** The Rust workspace, stock scheduler, and custom C/eBPF scheduler were built and run on ARM64 Ubuntu kernel `7.0.0-43-generic`. All 9 unit tests passed; three workers enrolled in `SCHED_EXT`, custom callbacks executed, and the loader detached cleanly. The code derives from Linux v6.17's `scx_simple` and uses Linux 7.0's task-vtime setter. Performance improvement and live weight response remain unverified. See [`docs/VALIDATION.md`](docs/VALIDATION.md) for logs and the actual VM screenshot.
+**Status, November 30: M0–M5 execution and analysis complete on the recorded ARM64 VM.** Fresh evaluation-003 completed all 630 planned runs; all 15 paired comparisons are available. Every primary and paired-percentage 95% interval includes zero: this study does not establish an adaptive-policy benefit, and it does not prove equivalence or absence of an effect. The [five-page report](output/final-report/build-final-002/main.pdf) passed compilation, page checks, and agent visual/content review. The real terminal rehearsal passed, while Zoom, instructor access, and user review remain M6 gates. See [results](results/m5-evaluation-003/analysis/analysis.json), [reproduction instructions](docs/REPRODUCE.md), and [the validation record](docs/VALIDATION.md#november-30-m5-complete-fresh-evaluation-and-analysis).
 
-## Download, open, and run in VS Code
+## Verified evidence and remaining work
 
-1. Unzip the packet.
-2. In VS Code, open **`BackpressureOS.code-workspace`** or this folder.
-3. For kernel experiments, connect VS Code to your **ARM64 Linux VirtualBox VM via Remote SSH**. A macOS shell cannot execute Linux `sched_ext` programs.
-4. Install stable Rust and Linux build tools (see [`docs/SCHED_EXT.md`](docs/SCHED_EXT.md)).
-5. In the VM:
+| Gate | Current evidence | What it establishes |
+|---|---|---|
+| M0 | [Baseline receipt](results/m0/20261130T082307Z/verification.json) | Development and kernel baseline; historical build identity is retained. |
+| M1 | [Post-reboot publication evidence](results/post-reboot-backend-001/publication/verification.json) | Coherent publication and fault/expiry checks passed again. Earlier stress evidence is retained. |
+| M2 | [Post-reboot clean allocation repeat](results/post-reboot-backend-002/steps/verification.json), [plot](results/post-reboot-backend-002/steps/cpu-share.png), [reanalysis](results/post-reboot-backend-002/steps/reanalysis.json) | All three trials passed unchanged gates; worst settled share error 0.415108 percentage points. The earlier post-reboot failure remains preserved. |
+| M3 | [Correctness suite](results/m3/correctness-004/verification.json), [regime pilot](results/m3/pilot-002/report.md) | Replay identity, clipped finite-trace analysis, observation freshness, restart/fault handling, monotonic counters, and measured contention. |
+| M4 | [Integration summary](results/m4-integration-002/summary.json), [calibration selection](results/m4-calibration-003/selected-constants.md) | Seven normal configurations and two controller-fault cases passed. All 48 calibration runs passed before selection. |
+| M5 | [Complete campaign](results/m5-evaluation-003/campaign-status.json), [analysis](results/m5-evaluation-003/analysis/analysis.json), [driver receipt](results/study-004/verification.json) | 630/630 usable runs; all 15 comparisons complete, with 30 paired blocks each. All primary and paired-percentage intervals include zero. |
+| M6 | [Report build](output/final-report/build-final-002/verification.json), [independent review](results/study-004/report-independent-review.json), [live rehearsal](results/demo/rehearsal-001/verification.json), [runbook](docs/DEMO_RUNBOOK.md) | Five US Letter pages and all-page agent review passed; rehearsal completed 1,500 requests/full integration/cleanup in 17.76 s. Actual Zoom, user review, access, and submission remain pending. |
+
+The planned local delivery directory is `output/final-delivery-001`; packaging
+has not yet been verified at this documentation freeze. Its generated
+`DELIVERY_STATUS.json` is authoritative once present. Local packaging does not
+publish the repository or satisfy the external M6 gates.
+
+Calibration selected static weights **600,900,1500** and frozen cost multipliers **1,1,1.25** from the prespecified candidate sets. The latter multiplies stage C's measured-cost score by 1.25; it does not promise a CPU share. Selection used calibration data only and does not establish held-out benefit or global optimality. Earlier failures remain evidence: calibration-002 exposed a terminal counter race, fixed by reading final OS counters under the authoritative state lock. Fault runs and failed attempts are engineering validation, not performance samples.
+
+Earlier evaluation-001/002 history includes a [nice lifecycle analysis amendment](results/m5-evaluation-002/amendment-verification.json) and a [supervisor interruption](results/study-002/supervisor-interruption.json). Those attempts and their two block-6 pauses remain documented. The later reboot invalidated required run-190 evidence; evaluation-003 restarts the whole study, without selecting runs by outcome or combining the old prefix with new results.
+
+The first post-reboot allocation series failed its strict settled-weight freshness gate: a 264.598 ms publication gap produced 15 expired reads. Concurrent package installation may have contributed, but causation is unproven. The [diagnosis](results/post-reboot-backend-001/steps-failure-diagnosis.json) and all original trials remain; the later clean repeat reran all three trials without changing criteria.
+
+The completed results are available as [paired-effect tables](results/m5-evaluation-003/analysis/paired-effects.csv), [effect figure](results/m5-evaluation-003/report-figures/paired-percentage-effects.pdf), [latency CDFs](results/m5-evaluation-003/latency-distributions/latency-cdfs.pdf), [diagnostics](results/m5-evaluation-003/diagnostics/diagnostics.json), and the [predefined first-block trace](results/m5-evaluation-003/pipeline-trace/pipeline-trace.pdf). CDFs average whole-run empirical distributions; the trace is descriptive, not a selected winning run. The [overhead analysis](results/m5-overhead-001/analysis/analysis.json) preserves instrumentation limits. Bootstrap intervals are unadjusted and VM-specific; requests within a run are not independent replicates.
+
+A [read-only GitHub connector check](results/m6-access-check-001/verification.json) returned 404 and did not establish private-repository or instructor access. This does not prove the repository is absent. No sharing or publication changes were made; a real accessible Zoom recording and user review are still required.
+
+## Build and finite smoke
+
+Use the Linux VM checkout, with guest CPUs 0 and 1 available. Keep the current runtime artifacts frozen. Recovery validation runs serially before the fresh study; **do not overlap builds, smoke, or rehearsals with evaluation execution**. The build commands below are for a later reproduction after the frozen study finishes. Open `BackpressureOS.code-workspace` in VS Code, using Remote SSH from another operating system if needed.
 
 ```bash
-cargo build --release --workspace
-cargo test --workspace
+cd /home/vboxuser/BackpressureOS
+export LINUX_TREE=/home/vboxuser/linux-7.0.0-43.43
+make build bpf loader
+make test
+make lint
 make smoke
-make check-kernel
 ```
 
-`make smoke` starts the Rust benchmark and policy controller **without eBPF loaded**, then analyzes a finite request trace. Expect `results/smoke_requests.csv` and `results/smoke_weights.csv`, plus logs. BPF kernel setup is separate.
+`make smoke` uses an ordinary user, a newly generated fixed-work manifest, and the finite `linux` condition. It creates a unique directory under `results/smoke/`, runs the benchmark/controller with a timeout, and preserves verification and analysis receipts. It performs no implicit build. All five evidence artifacts must exist: benchmark, controller, weight probe, loader, and BPF object; even the Linux runner hashes these build inputs. The [post-reboot smoke](results/smoke/run-20261130T173257Z-ZiEcui/run/verification.json) and its [integration analysis](results/smoke/run-20261130T173257Z-ZiEcui/integration.json) passed with clean teardown. That Linux check does not establish post-reboot BPF behavior or a performance benefit.
 
-## Directory map
+See the reproduction instructions for build prerequisites, recorded artifact hashes, authenticated sudo commands, and analysis recipes. [REPRODUCE.md](docs/REPRODUCE.md)
+
+## Components and current interfaces
+
+| Component | Responsibility |
+|---|---|
+| `bpos-benchmark` | Replay explicit arrival/operation manifests; bounded queues; measured compute service; observation and stage-transition CSVs. |
+| `bpos-policy` | Cost estimation, queue correction, smoothing, and weight quantization. |
+| `bpos-controller` | Read coherent observations, enforce freshness, and actuate through dry, BPF, or Linux nice backends. |
+| `bpos-ipc` | Shared-memory telemetry ABI 3, thread enrollment, and locked BPF map access. |
+| `scx_bpos.bpf.c` | Worker-only weighted virtual-time scheduling, publication fallback, and optional consumed-weight diagnostics. |
+| `weight-probe` | Independent allocation checks using real worker thread CPU clocks. |
+| `bpos-loader` | Load/attach, pin owned maps, collect diagnostics, and detach. |
+
+The four-crate userspace workspace has no external dependencies. The separate loader uses `libbpf-rs`. The **32-byte BPF weight map ABI 2** and **shared-memory telemetry ABI 3** are different interfaces; rebuild compatible components together. See [weight publication](docs/WEIGHT_PUBLICATION.md), [telemetry consistency](docs/TELEMETRY.md), and [controller integration](docs/CONTROLLER_INTEGRATION.md).
+
+Use `scripts/run_pipeline.py` for a finite integrated run. Its modes are `linux`, `equal`, `static`, `cost`, `frozen`, `full`, and `nice`. Linux uses the dry controller without actuation. The five middle modes use `bpos`, and `nice` applies the full policy through Linux nice. Use ordinary administrator authentication for the BPF and nice conditions. The runner preserves commands, hashes, raw traces, exit codes, and cleanup evidence in a new directory. [Reproduction instructions](docs/REPRODUCE.md)
+
+## Hypotheses and policy
+
+- **H1 — adaptation:** measured-cost scheduling versus calibration-selected static weights.
+- **H2 — live queue feedback:** full policy versus cost-only and cost plus calibration-selected frozen preference.
+- **H3 — scheduler backend:** the same full policy through `sched_ext` versus Linux nice. Both adapters and all three regime comparisons are complete; the intervals do not establish a backend benefit.
+
+For stage `i`, the full policy computes:
 
 ```text
-BackpressureOS_Rust_C_eBPF/
-├── Cargo.toml                   # Rust workspace (4 dependency-free crates)
-├── crates/
-│   ├── bpos-ipc/                # Shared-memory ABI, Linux syscall interfaces
-│   ├── bpos-policy/             # H1/H2 policy, Rust unit tests
-│   ├── bpos-benchmark/          # 3-stage worker pipeline, blocking queues, CSV
-│   ├── bpos-controller/         # 20ms controller, BPF map publisher and trace
-│   └── bpos-loader/             # separate Cargo project (libbpf-rs, root only)
-├── bpf/
-│   ├── scx_bpos.bpf.c           # Actual sched_ext dispatch callbacks (C/eBPF)
-│   └── bpos_wire.h             # C mirror of Rust map ABI
-├── scripts/                     # VM checks, kernel build, smoke, stats
-├── docs/                        # Milestones, research protocol, kernel runbook
-├── .vscode/                     # Tasks, extensions, debug launch
-└── BackpressureOS.code-workspace
+x[i]       = (queued[i] + held[i]) / (capacity + 1)
+correction = clamp(1 + x[i] - x[i+1], 0.5, 2.0), x[3] = 0
+score[i]   = measured_compute_cost[i] * correction[i]
+target[i]  = 0.05 + 0.85 * score[i] / sum(score)
 ```
 
-### Component responsibilities
+Separate 100 ms time constants smooth the cost estimate and applied weights using actual elapsed time. Three integer weights sum to 3000. The controller reads measured compute consumption, not configured per-request operation counts. Queue occupancy, held work, application state, OS runnable state, and CPU service are separately recorded. Healthy idle periods retain learned costs; unhealthy or stale observations fall back to equal control. Publication freshness alone does not prove observation freshness.
 
-| Language | Executable/crate | Job | Current status |
-|---|---|---|---|
-| Rust | `bpos-benchmark` | Deterministic open-loop arrivals, bounded queues, CPU work, per-request CSV | Build, smoke, and 75-request SCHED_EXT run verified |
-| Rust | `bpos-policy` | Cost estimate, smoothing, H1/H2 weight math | Seven policy unit tests passed; performance hypotheses pending |
-| Rust | `bpos-controller` | Reads shared memory, computes weights, optional single BPF-map update each tick; logs update microseconds | Dry-run verified; live map publishing pending |
-| Rust | `bpos-ipc` | Versioned shared-memory snapshot, `BPF_OBJ_GET`/map update, thread enrollment | ABI tests, telemetry, and worker enrollment verified in VM |
-| C/eBPF | `scx_bpos.bpf.c` | Weighted virtual-time scheduling, `SCHED_EXT` workers only, 1ms slices, callbacks | Verifier/load/custom callbacks verified; weight response pending |
-| Rust | `bpos-loader` | Load/attach struct_ops via libbpf-rs, pin maps, callback counts | Build, attach, counters, and clean detach verified |
+The primary outcome is each run's mean unfinished-request area within fixed 1.5-second arrival-transition windows, in request·ms. Complete manifest coverage and drain are required before normal performance summaries are reported. Successful attachment, a changing weight vector, or one diagnostic run does not establish a performance benefit. Worker-only partial class switching and VM interference limit interpretation; weights are not absolute CPU reservations.
 
-The separate loader Cargo manifest keeps the **four-crate userspace workspace free of external dependencies**, so `cargo build --workspace` does not require libbpf. The loader fetches `libbpf-rs = 0.27.2` and `ctrlc` when built explicitly.
+## Attribution and delivery
 
-## H1–H3 and proposed policy
+The scheduler is a modified educational derivative of Linux v6.17 [`scx_simple.bpf.c`](https://github.com/torvalds/linux/blob/v6.17/tools/sched_ext/scx_simple.bpf.c), attributed to Meta Platforms, Tejun Heo, and David Vernet under GPL-2.0. Rust userspace is MIT-licensed; see `LICENSE-USERSPACE`. Record AI assistance as required by the course and independently review the evidence.
 
-- **H1 — adaptation:** dynamically measured stage CPU costs vs well-calibrated static scheduling weights.
-- **H2 — live queue feedback:** cost-plus-queue correction vs cost-only and cost-plus-a **frozen downstream preference**. Queue feedback must add value above static bias.
-- **H3 — custom scheduler:** same Rust controller via `sched_ext` vs Linux `nice`; **H3 is not implemented** in this packet.
-- **Optional H4:** compare userspace vs kernel-resident controller **only if** the cost of shared-memory telemetry and 50/s map writes makes that worthwhile.
-
-For stage `i`:
-
-```text
-x[i]       = (queued[i] + held[i])/(capacity+1)
-correction = clamp(1+x[i]-x[i+1], 0.5, 2.0), x[3]=0
-score[i]  = measured_compute_cost[i] * correction[i]
-target[i] = 0.05 + 0.85*score[i]/sum(score)
-```
-
-Estimate computation cost and smooth applied weights using **separate 100ms exponential time constants**, use actual elapsed time, and quantize the three stage weights to a total of 3000. The BPF scheduler snapshots the effective weight when a worker begins running and charges observed run time to virtual time when it stops.
-
-The controller does not read the benchmark's configured per-request processing costs. The benchmark publishes measured CPU consumption before blocking on its output queue.
-
-## The November 13 callback milestone
-
-See **[`docs/SCHED_EXT.md`](docs/SCHED_EXT.md)**. In the VM:
-
-```bash
-# First validate a stock scx_simple against a compatible kernel tree.
-export LINUX_TREE="$HOME/linux"  # checkout containing matching tools/sched_ext
-make bpf
-make loader
-sudo ./crates/bpos-loader/target/release/bpos-loader bpf/build/scx_bpos.bpf.o
-```
-
-In another terminal (assuming available guest vCPUs 0,1,2):
-
-```bash
-sudo ./target/release/bpos-benchmark --sched-ext --worker-cpus 1,2 \
-  --generator-cpu 0 --jobs 90 --phase-jobs 30 --rate 90 --delay-ms 1200
-```
-
-Take evidence of **your custom callback executing** (`enqueue_callbacks > 0` or a line from `trace_pipe`) alongside `/sys/kernel/sched_ext/state=enabled` and `/sys/kernel/sched_ext/root/ops=bpos`.
-
-## Full controller flow
-
-Dry-run without a kernel scheduler:
-
-```bash
-./target/release/bpos-benchmark --jobs 300 --rate 120 --phase-jobs 100 --delay-ms 2000 &
-./target/release/bpos-controller --mode full --max-seconds 30 --csv results/weights.csv
-wait
-python3 scripts/analyze.py results/requests.csv --phase-jobs 100
-```
-
-With the scheduler loaded, start the benchmark with `--sched-ext` and run the controller with `--publish` to write one `{epoch,weights,timestamp}` map value every 20ms. Do not use `--publish` until the map has been pinned by the loader.
-
-Other dry-run policy modes: `--mode equal`, `--mode cost`, `--mode frozen --frozen 1,1,1.5`, or `--mode full`. These are **calculations only** until coupled with an actual scheduler/nice adapter.
-
-## The professor's key grading requirement
-
-Running unmodified `scx_simple` is insufficient. Our modification must produce its own callback trace and own measurable scheduling behavior. A successfully attached `struct_ops` map alone is not proof of scheduling improvement. Record at least one relevant baseline; present reproducible results and limitations.
-
-**Do not present the scaffold as finished experimental evidence.** Userspace smoke tests establish logic/telemetry paths; the actual schedule decisions and fair-class interactions must be measured in the VM. Also do not infer that higher weights guarantee CPU entitlement, particularly with partial class switching.
-
-## Attribution and safety
-
-- `bpf/scx_bpos.bpf.c` is a modified educational derivative of Linux v6.17 `scx_simple.bpf.c` (Meta Platforms / Tejun Heo / David Vernet), GPL-2.0. Source: https://github.com/torvalds/linux/blob/v6.17/tools/sched_ext/scx_simple.bpf.c
-- Rust userspace scaffolding is MIT-licensed. See `LICENSE-USERSPACE`.
-- Acknowledge AI-assisted development as required by the course and independently verify behavior and measurements.
-- Run kernel scheduler experiments **only inside the VM first**, with a recoverable snapshot. The Linux kernel's scheduler watchdog can revert errors, but runtime stalls are still possible.
+The [demo runbook](docs/DEMO_RUNBOOK.md) describes a later real recording and optional finite terminal capture. Current work remains local: no remote publication or submission is implied. Preserve raw evidence and failed attempts alongside the final reproducible report.

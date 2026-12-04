@@ -1,0 +1,44 @@
+    Checking bpos-benchmark v0.1.0 (/home/vboxuser/BackpressureOS/crates/bpos-benchmark)
+error: this can be `std::io::Error::other(_)`
+   --> crates/bpos-benchmark/src/main.rs:176:53
+    |
+176 | ...ns { return Err(io::Error::new(io::ErrorKind::Other, "incomplete request; do not report completed-only latency")); }
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#io_other_error
+    = note: `-D clippy::io-other-error` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::io_other_error)]`
+help: use `std::io::Error::other`
+    |
+176 -         if finished <= job.intended_ns { return Err(io::Error::new(io::ErrorKind::Other, "incomplete request; do not report completed-only latency")); }
+176 +         if finished <= job.intended_ns { return Err(io::Error::other("incomplete request; do not report completed-only latency")); }
+    |
+
+error: this can be `std::io::Error::other(_)`
+   --> crates/bpos-benchmark/src/main.rs:226:45
+    |
+226 |             Err(_) => { worker_error = Some(io::Error::new(io::ErrorKind::Other, "worker panicked")); },
+    |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#io_other_error
+help: use `std::io::Error::other`
+    |
+226 -             Err(_) => { worker_error = Some(io::Error::new(io::ErrorKind::Other, "worker panicked")); },
+226 +             Err(_) => { worker_error = Some(io::Error::other("worker panicked")); },
+    |
+
+error: could not compile `bpos-benchmark` (bin "bpos-benchmark") due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `bpos-benchmark` (bin "bpos-benchmark" test) due to 2 previous errors
+error: manual implementation of `.is_multiple_of()`
+   --> crates/bpos-benchmark/src/bin/weight-probe.rs:170:60
+    |
+170 |                 let weights = if phase.kind == "stress" && epoch % 2 == 0 { [300,1800,900] } else { phase.weights };
+    |                                                            ^^^^^^^^^^^^^^ help: replace with: `epoch.is_multiple_of(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_is_multiple_of
+    = note: `-D clippy::manual-is-multiple-of` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_is_multiple_of)]`
+
+error: could not compile `bpos-benchmark` (bin "weight-probe") due to 1 previous error
+error: could not compile `bpos-benchmark` (bin "weight-probe" test) due to 1 previous error

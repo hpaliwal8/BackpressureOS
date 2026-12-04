@@ -1,0 +1,32 @@
+{
+  "suite": "pilot",
+  "required_cases": [
+    "quiet",
+    "contended",
+    "queue_building"
+  ],
+  "selected_cases": [
+    "quiet",
+    "contended",
+    "queue_building"
+  ],
+  "control_interval_ns": 20000000,
+  "observation_ttl_ns": 250000000,
+  "fallback_gate": "every due tick equal; first due tick no later than expiry plus one nominal 20ms interval",
+  "config": {
+    "output": "results/m3/pilot-001",
+    "suite": "pilot",
+    "cases": null,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "ops_per_ms": 400000,
+    "timeout_seconds": 40,
+    "quiet_rate": 40.0,
+    "contended_rate": 105.0,
+    "queue_rate": 160.0,
+    "phase_seconds": 5.0
+  },
+  "runnable_delay_gate": "actual schedstat run_delay increments under contention; no kernel settings modified",
+  "backend": "dry",
+  "limitations": "No BPF publication, nice scheduling, or policy performance claim from these tests."
+}

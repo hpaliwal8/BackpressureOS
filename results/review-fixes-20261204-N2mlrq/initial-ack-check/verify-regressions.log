@@ -1,0 +1,15 @@
+Traceback (most recent call last):
+  File "/tmp/bpos-fix-verify-yNLwXKu9/verify_regressions.py", line 94, in <module>
+    slow, elapsed = run(f"ack-{interval}", jobs=jobs, rate=rate, mode="equal", interval=interval,
+                    ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        observer=observer)
+                        ^^^^^^^^^^^^^^^^^^
+  File "/tmp/bpos-fix-verify-yNLwXKu9/verify_regressions.py", line 67, in run
+    ctl_status = cp.wait(timeout=3) if cp else None
+                 ~~~~~~~^^^^^^^^^^^
+  File "/usr/lib/python3.14/subprocess.py", line 1279, in wait
+    return self._wait(timeout=timeout)
+           ~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/subprocess.py", line 2076, in _wait
+    raise TimeoutExpired(self.args, timeout)
+subprocess.TimeoutExpired: Command '['/tmp/bpos-fix-verify-yNLwXKu9/checkout/target/release/bpos-controller', '--mode', 'equal', '--backend', 'dry', '--control-cpu', '0', '--interval-ms', '10000', '--max-seconds', '18', '--observation-ttl-ms', '250', '--static', '750,1000,1250', '--telemetry', '/dev/shm/bpos-review-79542-ack-10000', '--csv', '/tmp/bpos-fix-verify-yNLwXKu9/regressions/ack-10000/weights.csv']' timed out after 3 seconds

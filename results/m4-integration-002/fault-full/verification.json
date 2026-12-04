@@ -1,0 +1,93 @@
+{
+  "passed": false,
+  "mode": "full",
+  "error": "RuntimeError: controller exited before verified terminal observation; abort workers",
+  "commands": [
+    [
+      "/home/vboxuser/BackpressureOS/crates/bpos-loader/target/release/bpos-loader",
+      "/home/vboxuser/BackpressureOS/bpf/build/scx_bpos.bpf.o",
+      "--events",
+      "/home/vboxuser/BackpressureOS/results/m4-integration-002/fault-full/kernel.csv"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+      "--telemetry",
+      "/dev/shm/bpos-16645-6962894066230",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/m4-integration-002/fault-full/weights.csv",
+      "--mode",
+      "full",
+      "--backend",
+      "bpos",
+      "--control-cpu",
+      "0",
+      "--interval-ms",
+      "20",
+      "--max-seconds",
+      "95",
+      "--static",
+      "750,1000,1250",
+      "--frozen",
+      "1,1,1.5"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+      "--manifest",
+      "/home/vboxuser/BackpressureOS/results/m4-integration-002/fault-full/manifest.csv",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/m4-integration-002/fault-full/requests.csv",
+      "--telemetry",
+      "/dev/shm/bpos-16645-6962894066230",
+      "--capacity",
+      "8",
+      "--worker-cpus",
+      "1",
+      "--generator-cpu",
+      "0",
+      "--delay-ms",
+      "1500",
+      "--require-controller",
+      "--sched-ext"
+    ]
+  ],
+  "started_utc": "2026-11-30T09:56:19Z",
+  "before": {
+    "state": "disabled",
+    "ops": null
+  },
+  "schedstats_before": "0",
+  "proc_stat_before": "cpu  131192 1055 17481 3977256 2122 0 16450 0 0 0\ncpu0 6948 1 3990 676362 429 0 13818 0 0 0\ncpu1 101340 923 2673 587452 426 0 774 0 0 0\ncpu2 5850 0 2682 683701 364 0 877 0 0 0\ncpu3 5519 0 2677 684101 347 0 280 0 0 0\ncpu4 5856 125 2762 661719 253 0 522 0 0 0\ncpu5 5677 4 2695 683919 301 0 177 0 0 0\nintr 14998907 0 36578 3545086 0 0 0 221795 0 0 0 10845562 0 0 55916 657 0 0 0 293313 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 8895485\nbtime 1796025616\nprocesses 16650\nprocs_running 1\nprocs_blocked 0\nsoftirq 9279546 6 7011313 23 439764 1340 0 810 1332675 0 493615\n",
+  "manifest_sha256": "30e908d59312c96024e463185339a9d3fa1d42c0a899664a72d23cde18332023",
+  "configuration": {
+    "manifest": "/home/vboxuser/BackpressureOS/results/m3/pilot-002/manifests/queue_building.csv",
+    "output": "/home/vboxuser/BackpressureOS/results/m4-integration-002/fault-full",
+    "mode": "full",
+    "capacity": 8,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "timeout": 90,
+    "static": "750,1000,1250",
+    "frozen": "1,1,1.5",
+    "diagnostics": true,
+    "profile_bpf": false,
+    "kill_controller_after_ms": 2500
+  },
+  "schedstats_during": "0",
+  "intentional_controller_kill_ns": 6965548258217,
+  "observation_end_ns": 6965598544746,
+  "cleanup_errors": [],
+  "forced_benchmark_kill": false,
+  "benchmark_exit": -2,
+  "forced_controller_kill": false,
+  "controller_exit": -9,
+  "forced_loader_kill": false,
+  "loader_exit": 0,
+  "schedstats_after": "0",
+  "after": {
+    "state": "disabled",
+    "ops": null
+  },
+  "proc_stat_after": "cpu  131315 1055 17497 3978736 2123 0 16468 0 0 0\ncpu0 6957 1 4000 676610 429 0 13834 0 0 0\ncpu1 101448 923 2676 587615 426 0 774 0 0 0\ncpu2 5853 0 2684 683966 364 0 879 0 0 0\ncpu3 5520 0 2678 684373 347 0 280 0 0 0\ncpu4 5857 125 2762 661981 253 0 522 0 0 0\ncpu5 5679 4 2695 684189 301 0 177 0 0 0\nintr 15008655 0 36608 3547721 0 0 0 222358 0 0 0 10852050 0 0 55929 657 0 0 0 293332 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 8901692\nbtime 1796025616\nprocesses 16670\nprocs_running 1\nprocs_blocked 0\nsoftirq 9283409 6 7014103 23 439789 1340 0 810 1333357 0 493981\n",
+  "remaining_pins": [],
+  "cleanup_passed": false
+}

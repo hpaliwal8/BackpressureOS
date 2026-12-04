@@ -1,0 +1,78 @@
+[
+  {
+    "command": [
+      "cargo",
+      "test",
+      "--workspace"
+    ],
+    "exit_code": 0,
+    "log": "0.log"
+  },
+  {
+    "command": [
+      "cargo",
+      "clippy",
+      "--workspace",
+      "--all-targets",
+      "--",
+      "-D",
+      "warnings"
+    ],
+    "exit_code": 0,
+    "log": "1.log"
+  },
+  {
+    "command": [
+      "cargo",
+      "build",
+      "--release",
+      "--workspace"
+    ],
+    "exit_code": 0,
+    "log": "2.log"
+  },
+  {
+    "command": [
+      "make",
+      "bpf"
+    ],
+    "exit_code": 0,
+    "log": "3.log"
+  },
+  {
+    "command": [
+      "make",
+      "loader"
+    ],
+    "exit_code": 0,
+    "log": "4.log"
+  },
+  {
+    "command": [
+      "cargo",
+      "clippy",
+      "--manifest-path",
+      "crates/bpos-loader/Cargo.toml",
+      "--all-targets",
+      "--",
+      "-D",
+      "warnings"
+    ],
+    "exit_code": 0,
+    "log": "5.log"
+  },
+  {
+    "command": [
+      "python3",
+      "-m",
+      "unittest",
+      "discover",
+      "-s",
+      "scripts",
+      "-p",
+      "test_weight_analysis.py"
+    ],
+    "exit_code": 0,
+    "log": "6.log"
+  }
+]

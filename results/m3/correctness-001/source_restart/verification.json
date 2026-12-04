@@ -1,0 +1,210 @@
+{
+  "passed": false,
+  "error": null,
+  "checks": {
+    "completed_planned_actions": true,
+    "controller_produced_rows": true,
+    "controller_unhealthy_is_equal": true,
+    "controller_backend_ok": true,
+    "learned_unequal_before_fault": true,
+    "benchmark_trace_expected_status": true,
+    "benchmark_abort_no_primary": true,
+    "benchmark_all_arrivals_durable": true,
+    "benchmark_some_completions_durable": true,
+    "benchmark-restarted_trace_expected_status": true,
+    "source_fault_fallback": true,
+    "source_fault_deadline": true,
+    "source_restart_new_inode": true,
+    "source_restart_cold_start": false,
+    "source_restart_new_identity": true,
+    "terminal_equal_observed": true
+  },
+  "actions": [
+    {
+      "kind": "spawn",
+      "mono_ns": 5124142204512,
+      "label": "controller",
+      "pid": 12517
+    },
+    {
+      "kind": "spawn",
+      "mono_ns": 5124144084636,
+      "label": "benchmark",
+      "pid": 12518
+    },
+    {
+      "kind": "telemetry_created",
+      "mono_ns": 5124154273260,
+      "inode": [
+        29,
+        15
+      ]
+    },
+    {
+      "kind": "learned_unequal",
+      "mono_ns": 5124687614586,
+      "row_time_ns": 5124682833336,
+      "weights": [
+        933,
+        960,
+        1107
+      ]
+    },
+    {
+      "kind": "signal",
+      "mono_ns": 5124687899044,
+      "label": "benchmark",
+      "pid": 12518,
+      "signal": 9
+    },
+    {
+      "kind": "telemetry_unlinked",
+      "mono_ns": 5125214948537,
+      "inode": [
+        29,
+        15
+      ]
+    },
+    {
+      "kind": "source_restart_begin",
+      "mono_ns": 5125215158454
+    },
+    {
+      "kind": "spawn",
+      "mono_ns": 5125216057871,
+      "label": "benchmark-restarted",
+      "pid": 12524
+    },
+    {
+      "kind": "telemetry_created",
+      "mono_ns": 5125236627492,
+      "inode": [
+        29,
+        16
+      ]
+    }
+  ],
+  "telemetry": "/dev/shm/bpos-m3-12374-17e668ffd54840bc96d1333756c68dad",
+  "capacity": 8,
+  "commands": [
+    {
+      "label": "controller",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+        "--telemetry",
+        "/dev/shm/bpos-m3-12374-17e668ffd54840bc96d1333756c68dad",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/source_restart/controller.csv",
+        "--backend",
+        "dry",
+        "--mode",
+        "full",
+        "--control-cpu",
+        "0",
+        "--interval-ms",
+        "20",
+        "--observation-ttl-ms",
+        "250",
+        "--max-seconds",
+        "50"
+      ],
+      "pid": 12517
+    },
+    {
+      "label": "benchmark",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+        "--manifest",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/manifests/source_restart.csv",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/source_restart/benchmark.csv",
+        "--telemetry",
+        "/dev/shm/bpos-m3-12374-17e668ffd54840bc96d1333756c68dad",
+        "--worker-cpus",
+        "1",
+        "--generator-cpu",
+        "0",
+        "--capacity",
+        "8",
+        "--delay-ms",
+        "500",
+        "--require-controller"
+      ],
+      "pid": 12518
+    },
+    {
+      "label": "benchmark-restarted",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+        "--manifest",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/manifests/source_restart.csv",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/m3/correctness-001/source_restart/benchmark-restarted.csv",
+        "--telemetry",
+        "/dev/shm/bpos-m3-12374-17e668ffd54840bc96d1333756c68dad",
+        "--worker-cpus",
+        "1",
+        "--generator-cpu",
+        "0",
+        "--capacity",
+        "8",
+        "--delay-ms",
+        "500",
+        "--require-controller"
+      ],
+      "pid": 12524
+    }
+  ],
+  "children": [
+    {
+      "label": "controller",
+      "pid": 12517,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    },
+    {
+      "label": "benchmark",
+      "pid": 12518,
+      "exit_code": -9,
+      "expected_exit_codes": [
+        -9
+      ],
+      "forced_kill": false
+    },
+    {
+      "label": "benchmark-restarted",
+      "pid": 12524,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    }
+  ],
+  "cleanup_errors": [],
+  "cleanup_passed": true,
+  "details": {
+    "learned_row_time_ns": 5124682833336,
+    "kill_ns": 5124687899044,
+    "old_run_id": 5124148633469,
+    "restart_ns": 5125215158454,
+    "new_inode": [
+      29,
+      16
+    ],
+    "old_inode": [
+      29,
+      15
+    ],
+    "new_run_id": 5125226832244,
+    "source_fault_fallback": {
+      "fallback_all_due_ticks_equal": true,
+      "fallback_within_one_nominal_tick": true,
+      "fallback_first_tick_lateness_ns": 5376248,
+      "fallback_due_tick_count": 14
+    }
+  }
+}

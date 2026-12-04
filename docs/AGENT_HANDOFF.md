@@ -2,6 +2,80 @@
 
 Prepared November 30, 2026 for Hitansh Paliwal's Ubuntu VS Code Remote SSH agent.
 
+**Continuation status:** M0–M2 were subsequently completed in this checkout on
+November 30. See [the appended validation record](VALIDATION.md#november-30-m0m2-continuation)
+and [the publication protocol](WEIGHT_PUBLICATION.md). The original baseline
+description below is preserved as historical handoff context. Current M3
+verification passes in correctness-004 and pilot-002 after fixing a real
+terminal-accounting race and adding exact counter-regression checks; see the
+[current M3 validation record](VALIDATION.md#november-30-m3-revalidation-after-terminal-accounting-fix),
+[counter audit](../results/m3/counter-audit-001/verification.json), and
+[updated pilot report](../results/m3/pilot-002/report.md). M4 now passes on the
+corrected binary in [integration-002](../results/m4-integration-002/summary.json)
+and [calibration-003](../results/m4-calibration-003/selected-constants.json):
+static weights are 600/900/1500 and frozen multipliers are 1/1/1.25. Earlier
+failed attempts remain preserved.
+
+**Latest completion status:** fresh evaluation-003 completed all **630/630**
+planned runs, and [analysis](../results/m5-evaluation-003/analysis/analysis.json)
+reports 630 usable runs, no issues/failures, and all 15 paired comparisons.
+The [driver receipt](../results/study-004/verification.json) passed at 21:28:25 UTC.
+Every primary and paired-percentage unadjusted 95% interval includes zero;
+benefit is not established, and equivalence or absence of an effect is not
+proved. All 30 paired blocks are retained per comparison. M5 execution and
+analysis are complete. The [final report](../output/final-report/build-final-002/main.pdf)
+passed the five-page US Letter build gate and agent visual/content review;
+M6 remains open for a real Zoom recording, verified instructor access, and
+user review. The planned package is `output/final-delivery-001`; its generated
+`DELIVERY_STATUS.json` will record packaging success or failure. Packaging is
+not yet verified at this documentation freeze.
+The [access check](../results/m6-access-check-001/verification.json) returned
+GitHub 404 through the connector, which leaves access unverified rather than
+proving the repository absent. No sharing changes were made. See the
+[completed M5 record](VALIDATION.md#november-30-m5-complete-fresh-evaluation-and-analysis)
+for effects, latency CDFs, diagnostics, overhead, and trace paths.
+The [final report record](VALIDATION.md#november-30-final-report-and-local-delivery-status)
+links the exact PDF hash, build and review receipts.
+
+**Preserved M5 recovery history:** the VM rebooted at 17:29:43 UTC, observed during recovery
+around 17:31. Evaluation-002's status retained 190 accepted records, but run
+190 (`b10-contended-frozen`) has zero-byte required evidence, including the
+integration, manifest, weights, analysis, and source files. Run 191 is partial.
+The [reboot audit](../results/reboot-audit-001/audit-summary.json) found 188
+intact runs; run 189 lost derived files while its raw data remained valid,
+run 190 is corrupt, and run 191 is incomplete. The accepted count is therefore
+not proof of 190 intact runs. Preserve all
+remaining evaluation-001/002 artifacts as interrupted, incomplete engineering
+evidence; do not repair, selectively replace, or analyze their prefix as the
+final performance sample. Earlier analysis-amendment and supervisor-pause
+history remains in [VALIDATION.md](VALIDATION.md#november-30-m5-pause-and-analysis-only-amendment).
+
+The final [evaluation-003 plan](../results/m5-evaluation-003/plan.json) retains
+the identical 630 specifications, order, 30-block sample count, constants,
+and four runtime binaries. Six helpers, including the integration validator,
+remain unchanged. The campaign driver now flushes raw files and atomically
+publishes progress between runs, flushes the plan before first launch, and
+verifies raw/helper identity on resume; 13 offline durability tests passed.
+Its added inter-run I/O changes spacing and does not guarantee host/storage
+durability. Final plan SHA-256:
+`7c903bd4f11d38f539d4752a6dbe3e373d6e3c4a1ccc0b79649c70549695a14e`.
+It [launched at 17:42:10 UTC](../results/study-004/launch.json) through detached
+`study-004/driver.py`, recorded PID 4562. No prior observations are reused;
+no held-out effects were inspected in choosing the restart.
+
+Post-reboot [Linux smoke](../results/smoke/run-20261130T173257Z-ZiEcui/run/verification.json)
+and [integration analysis](../results/smoke/run-20261130T173257Z-ZiEcui/integration.json)
+passed. [Publication](../results/post-reboot-backend-001/publication/verification.json)
+passed; the [complete clean allocation repeat](../results/post-reboot-backend-002/steps/verification.json)
+passed all three trials with worst error 0.415108 percentage points. The earlier
+post-reboot allocation failure remains preserved with unchanged criteria and
+[diagnosis](../results/post-reboot-backend-001/steps-failure-diagnosis.json).
+The [real terminal rehearsal](../results/demo/rehearsal-001/verification.json)
+passed 1,500 requests, full integration and cleanup in 17.76 s; its actual cast
+is not a Zoom recording. M5 completion is recorded above; M6 submission gates
+remain open. See the [recovery record](VALIDATION.md#november-30-vm-reboot-and-whole-study-restart)
+and [current reproduction commands](REPRODUCE.md).
+
 ## 1. Your task and first action
 
 You are continuing an existing individual CSE 506 Operating Systems project. Work in:
@@ -316,7 +390,11 @@ sudo python3 scripts/milestone.py \
 
 Choose another unique directory if that path already exists. The runner requires CPUs 0, 1, and 2, checks for an existing scheduler/pins, and captures cleanup. Its workload remains the underloaded callback check; it does not perform the weight-step or adaptive experiment.
 
-For userspace smoke testing, make smoke invokes scripts/smoke.sh. It writes fixed paths under results/smoke_* and overwrites those transient outputs. Preserve anything needed before rerunning it. The archived results/nov13/ evidence must remain intact.
+Current userspace smoke testing uses `make smoke` to invoke `scripts/smoke.sh`,
+which creates a unique output directory and fixed-work manifest, then runs the
+finite unprivileged Linux condition. The original handoff's fixed-output smoke
+has been replaced. See [REPRODUCE.md](REPRODUCE.md) for all build prerequisites;
+do not run smoke during the frozen evaluation. Archived evidence remains intact.
 
 The loader's manual invocation is:
 

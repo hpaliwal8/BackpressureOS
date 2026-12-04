@@ -1,236 +1,736 @@
-//! Reproducible three-stage CPU pipeline. All requests are generated from a
-//! fixed open-loop trace. Blocking bounded queues are identical across policies.
-use bpos_ipc::{gettid, mono_ns, parse_cpus, pin_current_thread, set_sched_ext,
-    thread_cpu_ns, BpfMapFile, Snapshot, StageEntry, TelemetryMap, TASKS_PATH, TELEMETRY_PATH};
+//! Fixed-operation pipeline replay with authoritative observations and durable logs.
+use bpos_ipc::{
+    gettid, mono_ns, parse_cpus, pin_current_thread, process_identity, set_sched_ext,
+    thread_cpu_ns, thread_observation, BpfMapFile, Snapshot, StageEntry, TelemetryMap,
+    MAX_CONTROLLER_INTERVAL_MS, MAX_OBSERVER_INTERVAL_MS, TASKS_PATH, TELEMETRY_PATH,
+    WORKER_FINISHED,
+};
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+const TERMINAL_ACK_GRACE_MS: u64 = 1_000;
+
+fn invalid(e: impl ToString) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, e.to_string())
+}
 #[derive(Clone)]
 struct Config {
-    jobs: usize, capacity: usize, phase_jobs: usize, rate: f64, delay_ms: u64,
-    worker_cpus: Vec<usize>, generator_cpu: Option<usize>,
-    sched_ext: bool, csv: PathBuf, telemetry: PathBuf,
-}
-impl Default for Config {
-    fn default() -> Self {
-        Self { jobs: 360, capacity: 16, phase_jobs: 120, rate: 130.0,
-            delay_ms: 1500, worker_cpus: Vec::new(), generator_cpu: None,
-            sched_ext: false, csv: "results/requests.csv".into(), telemetry: TELEMETRY_PATH.into() }
-    }
+    manifest: Option<PathBuf>,
+    jobs: usize,
+    phase_jobs: usize,
+    rate: f64,
+    ops_per_ms: u64,
+    capacity: usize,
+    delay_ms: u64,
+    worker_cpus: Vec<usize>,
+    generator_cpu: usize,
+    sched_ext: bool,
+    csv: PathBuf,
+    telemetry: PathBuf,
+    freeze_after_ms: Option<u64>,
+    observer_ms: u64,
+    require_controller: bool,
 }
 fn config() -> io::Result<Config> {
-    let mut c = Config::default();
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        let v = if arg == "--sched-ext" { c.sched_ext = true; continue; }
-            else if arg == "--help" { println!("Usage: bpos-benchmark [--jobs N] [--rate JOBS_PER_S] [--phase-jobs N] [--capacity K] [--delay-ms N] [--worker-cpus 1,2] [--generator-cpu 0] [--sched-ext] [--csv FILE] [--telemetry /dev/shm/NAME]"); std::process::exit(0); }
-            else { it.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("missing value for {arg}")))? };
-        match arg.as_str() {
-            "--jobs" => c.jobs = v.parse().map_err(invalid)?,
-            "--rate" => c.rate = v.parse().map_err(invalid)?,
-            "--capacity" => c.capacity = v.parse().map_err(invalid)?,
-            "--phase-jobs" => c.phase_jobs = v.parse().map_err(invalid)?,
-            "--delay-ms" => c.delay_ms = v.parse().map_err(invalid)?,
-            "--worker-cpus" => c.worker_cpus = parse_cpus(&v)?,
-            "--generator-cpu" => c.generator_cpu = Some(v.parse().map_err(invalid)?),
+    let mut c = Config {
+        manifest: None,
+        jobs: 360,
+        phase_jobs: 120,
+        rate: 130.,
+        ops_per_ms: 400_000,
+        capacity: 16,
+        delay_ms: 1500,
+        worker_cpus: vec![1],
+        generator_cpu: 0,
+        sched_ext: false,
+        csv: "results/requests.csv".into(),
+        telemetry: TELEMETRY_PATH.into(),
+        freeze_after_ms: None,
+        observer_ms: 20,
+        require_controller: false,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--help" => {
+                println!("bpos-benchmark --manifest FILE --csv FILE --telemetry /dev/shm/UNIQUE [--worker-cpus 1] [--generator-cpu 0] [--capacity 8] [--delay-ms 1500] [--sched-ext] [--require-controller] [--observer-freeze-after-ms N] [--observer-ms 20]; synthetic fallback: --jobs N --phase-jobs N --rate R --ops-per-ms N; --calibrate prints operations per nominal ms");
+                std::process::exit(0);
+            }
+            "--sched-ext" => {
+                c.sched_ext = true;
+                continue;
+            }
+            "--require-controller" => {
+                c.require_controller = true;
+                continue;
+            }
+            "--calibrate" => {
+                cpu_burn(200_000);
+                let t = thread_cpu_ns();
+                cpu_burn(3_000_000);
+                println!(
+                    "{}",
+                    3_000_000u64 * 1_000_000 / (thread_cpu_ns() - t).max(1)
+                );
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+        let v = args
+            .next()
+            .ok_or_else(|| invalid(format!("missing value for {a}")))?;
+        match a.as_str() {
+            "--manifest" => c.manifest = Some(v.into()),
             "--csv" => c.csv = v.into(),
             "--telemetry" => c.telemetry = v.into(),
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown option {arg}"))),
+            "--jobs" => c.jobs = v.parse().map_err(invalid)?,
+            "--phase-jobs" => c.phase_jobs = v.parse().map_err(invalid)?,
+            "--rate" => c.rate = v.parse().map_err(invalid)?,
+            "--ops-per-ms" => c.ops_per_ms = v.parse().map_err(invalid)?,
+            "--capacity" => c.capacity = v.parse().map_err(invalid)?,
+            "--delay-ms" => c.delay_ms = v.parse().map_err(invalid)?,
+            "--worker-cpus" => c.worker_cpus = parse_cpus(&v)?,
+            "--generator-cpu" => c.generator_cpu = v.parse().map_err(invalid)?,
+            "--observer-freeze-after-ms" => c.freeze_after_ms = Some(v.parse().map_err(invalid)?),
+            "--observer-ms" => c.observer_ms = v.parse().map_err(invalid)?,
+            _ => return Err(invalid(format!("unknown {a}"))),
         }
     }
-    if c.jobs == 0 || c.phase_jobs == 0 || c.capacity == 0 || !c.rate.is_finite() || c.rate <= 0.0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "jobs, phase-jobs, capacity, rate must be positive"));
+    if c.capacity == 0
+        || c.capacity > u32::MAX as usize
+        || c.jobs == 0
+        || c.phase_jobs == 0
+        || !c.rate.is_finite()
+        || c.rate <= 0.
+        || c.ops_per_ms == 0
+        || c.ops_per_ms > 100_000_000
+        || !(1..=MAX_OBSERVER_INTERVAL_MS).contains(&c.observer_ms)
+    {
+        return Err(invalid("invalid workload or observer configuration"));
+    }
+    if c.worker_cpus.contains(&c.generator_cpu) {
+        return Err(invalid("workers and control must use distinct CPUs"));
     }
     Ok(c)
 }
-fn invalid<E: std::fmt::Display>(e: E) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, e.to_string()) }
-
-struct Job { id: usize, phase: usize, intended_ns: u64, cpu_ms: [u32; 3], finish_ns: AtomicU64 }
-struct Telemetry { map: TelemetryMap, inner: Mutex<Snapshot> }
-impl Telemetry {
-    fn new(map: TelemetryMap, cap: usize) -> Self {
-        let snap = Snapshot { capacity: cap as u32, ..Snapshot::default() };
-        map.publish(&snap);
-        Self { map, inner: Mutex::new(snap) }
-    }
-    fn change(&self, f: impl FnOnce(&mut Snapshot)) {
-        let mut guard = self.inner.lock().expect("telemetry mutex poisoned");
-        f(&mut guard);
-        self.map.publish(&guard);
-    }
+#[derive(Clone, Debug)]
+struct Request {
+    id: usize,
+    phase: u64,
+    offset: u64,
+    iterations: [u64; 3],
 }
-struct QueueInner { items: VecDeque<Arc<Job>>, closed: bool }
-struct Queue { stage: usize, capacity: usize, inner: Mutex<QueueInner>, can_read: Condvar, can_write: Condvar, tel: Arc<Telemetry> }
-impl Queue {
-    fn new(stage: usize, capacity: usize, tel: Arc<Telemetry>) -> Self {
-        Self { stage, capacity, tel, inner: Mutex::new(QueueInner { items: VecDeque::with_capacity(capacity), closed: false }),
-            can_read: Condvar::new(), can_write: Condvar::new() }
+const MANIFEST_FIELDS: [&str; 6] = [
+    "id",
+    "phase",
+    "offset_ns",
+    "iterations_a",
+    "iterations_b",
+    "iterations_c",
+];
+const MAX_STAGE_ITERATIONS: u64 = 500_000_000;
+
+fn manifest_field(field: &str) -> &str {
+    // Header names and unsigned decimals cannot contain embedded quotes or commas.
+    field
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(field)
+}
+
+fn parse_manifest(text: &str) -> io::Result<Vec<Request>> {
+    // Match the Python CSV reader for plain and quoted decimal fields and line endings.
+    let normalized;
+    let text = if text.contains('\r') {
+        normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        &normalized
+    } else {
+        text
+    };
+    let mut lines = text.lines();
+    if !lines.next().is_some_and(|line| {
+        line.split(',').map(manifest_field).eq(MANIFEST_FIELDS)
+    }) {
+        return Err(invalid("manifest header/schema mismatch"));
     }
-    fn push(&self, job: Arc<Job>, from_stage: Option<usize>) -> io::Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        while guard.items.len() == self.capacity && !guard.closed { guard = self.can_write.wait(guard).unwrap(); }
-        if guard.closed { return Err(io::Error::new(io::ErrorKind::BrokenPipe, "queue closed")); }
-        guard.items.push_back(job);
-        self.tel.change(|s| {
-            s.queued[self.stage] += 1;
-            if let Some(from) = from_stage { s.held[from] = 0; }
+    let mut out: Vec<Request> = Vec::new();
+    let mut sum = None;
+    for line in lines {
+        let v: Vec<u64> = line
+            .split(',')
+            .map(manifest_field)
+            .map(|field| {
+                if !field.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(invalid("manifest fields must be unsigned decimal integers"));
+                }
+                field.parse().map_err(invalid)
+            })
+            .collect::<Result<_, _>>()?;
+        if v.len() != MANIFEST_FIELDS.len()
+            || v[0] != out.len() as u64
+            || v[3..].iter().any(|&n| !(1..=MAX_STAGE_ITERATIONS).contains(&n))
+        {
+            return Err(invalid("invalid manifest row"));
+        }
+        match out.last() {
+            Some(last) if v[2] <= last.offset => return Err(invalid("manifest offset ordering")),
+            Some(last) if !(last.phase..=last.phase.saturating_add(1)).contains(&v[1]) => {
+                return Err(invalid("manifest phases must advance one at a time"));
+            }
+            None if v[1] != 0 => return Err(invalid("manifest phases must start at zero")),
+            _ => {}
+        }
+        let total = v[3..].iter().sum::<u64>();
+        if sum.is_some_and(|n| n != total) {
+            return Err(invalid("unequal total operations"));
+        }
+        sum = Some(total);
+        out.push(Request {
+            id: v[0] as usize,
+            phase: v[1],
+            offset: v[2],
+            iterations: [v[3], v[4], v[5]],
         });
-        self.can_read.notify_one();
+    }
+    if out.is_empty() {
+        return Err(invalid("empty manifest"));
+    }
+    Ok(out)
+}
+struct Job {
+    spec: Request,
+    finished: AtomicU64,
+}
+struct State {
+    queues: [VecDeque<Arc<Job>>; 3],
+    closed: [bool; 3],
+    snapshot: Snapshot,
+}
+struct Pipeline {
+    state: Mutex<State>,
+    changed: Condvar,
+    cap: usize,
+}
+impl Pipeline {
+    fn push(&self, stage: usize, job: Arc<Job>, from: Option<usize>) -> io::Result<()> {
+        let mut s = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("pipeline poisoned"))?;
+        if let Some(i) = from {
+            s.snapshot.worker_state[i] = 3;
+        }
+        while s.queues[stage].len() == self.cap && !s.closed[stage] {
+            s = self
+                .changed
+                .wait(s)
+                .map_err(|_| io::Error::other("pipeline poisoned"))?;
+        }
+        if s.closed[stage] {
+            return Err(io::Error::other("queue closed"));
+        }
+        s.queues[stage].push_back(job);
+        s.snapshot.queued[stage] = s.queues[stage].len() as u32;
+        if let Some(i) = from {
+            s.snapshot.held[i] = 0;
+            s.snapshot.worker_state[i] = 1;
+        }
+        self.changed.notify_all();
         Ok(())
     }
-    fn pop(&self) -> Option<Arc<Job>> {
-        let mut guard = self.inner.lock().unwrap();
-        while guard.items.is_empty() && !guard.closed { guard = self.can_read.wait(guard).unwrap(); }
-        let job = guard.items.pop_front()?;
-        self.tel.change(|s| { s.queued[self.stage] -= 1; s.held[self.stage] = 1; });
-        self.can_write.notify_one();
+    fn pop(&self, stage: usize) -> Option<Arc<Job>> {
+        let mut s = self.state.lock().unwrap();
+        s.snapshot.worker_state[stage] = 1;
+        while s.queues[stage].is_empty() && !s.closed[stage] {
+            s = self.changed.wait(s).unwrap();
+        }
+        let job = s.queues[stage].pop_front()?;
+        s.snapshot.queued[stage] = s.queues[stage].len() as u32;
+        s.snapshot.held[stage] = 1;
+        s.snapshot.worker_state[stage] = 2;
+        s.snapshot.stage_phase[stage] = job.spec.phase;
+        self.changed.notify_all();
         Some(job)
     }
-    fn close(&self) {
-        let mut guard = self.inner.lock().unwrap(); guard.closed = true;
-        self.can_read.notify_all(); self.can_write.notify_all();
+    fn close(&self, stage: usize) {
+        let mut s = self.state.lock().unwrap();
+        s.closed[stage] = true;
+        self.changed.notify_all();
     }
 }
-
-struct ExtRegistration { tid: u32, fd: BpfMapFile }
-impl ExtRegistration {
+struct Registration {
+    tid: u32,
+    map: BpfMapFile,
+}
+impl Registration {
     fn enter(stage: usize) -> io::Result<Self> {
         let tid = gettid()?;
-        let fd = BpfMapFile::from_pinned(TASKS_PATH)?;
-        fd.update(&tid, &StageEntry { stage: stage as u32, reserved: 0 })?;
+        let map = BpfMapFile::from_pinned(TASKS_PATH)?;
+        map.update(
+            &tid,
+            &StageEntry {
+                stage: stage as u32,
+                reserved: 0,
+            },
+        )?;
         if let Err(e) = set_sched_ext(true) {
-            let _ = fd.delete(&tid);
-            return Err(io::Error::new(e.kind(), format!("SCHED_EXT enrollment tid={tid}: {e}")));
+            let _ = map.delete(&tid);
+            return Err(e);
         }
-        eprintln!("[bpos-benchmark] registered stage={} tid={} SCHED_EXT", stage, tid);
-        Ok(Self { tid, fd })
+        eprintln!("registered stage={stage} tid={tid} SCHED_EXT");
+        Ok(Self { tid, map })
     }
 }
-impl Drop for ExtRegistration {
-    fn drop(&mut self) { let _ = set_sched_ext(false); let _ = self.fd.delete(&self.tid); }
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let _ = set_sched_ext(false);
+        let _ = self.map.delete(&self.tid);
+    }
 }
-
 #[inline(never)]
-fn cpu_burn(iterations: u64) {
-    let mut value = 0x9e3779b97f4a7c15u64;
-    for _ in 0..iterations {
-        value ^= value << 7; value ^= value >> 9;
-        value = value.wrapping_mul(0xd1342543de82ef95);
+fn cpu_burn(n: u64) {
+    let mut x = 0x9e3779b97f4a7c15u64;
+    for _ in 0..n {
+        x ^= x << 7;
+        x ^= x >> 9;
+        x = x.wrapping_mul(0xd1342543de82ef95);
     }
-    std::hint::black_box(value);
+    std::hint::black_box(x);
 }
-fn calibrate() -> f64 {
-    cpu_burn(200_000);
-    let start = thread_cpu_ns(); cpu_burn(3_000_000);
-    let duration = thread_cpu_ns().saturating_sub(start).max(1);
-    3_000_000.0 / duration as f64 // iterations / CPU nanosecond
-}
-fn spin_until(when: u64) {
-    let now = mono_ns();
-    if when > now { thread::sleep(Duration::from_nanos(when - now)); }
-}
-fn worker(stage: usize, queues: Vec<Arc<Queue>>, tel: Arc<Telemetry>, c: Config, iters_per_ns: f64) -> io::Result<()> {
-    let run = || -> io::Result<()> {
-        if !c.worker_cpus.is_empty() { pin_current_thread(&c.worker_cpus)?; }
-        let _enrollment = if c.sched_ext { Some(ExtRegistration::enter(stage)?) } else { None };
-        while let Some(job) = queues[stage].pop() {
-            let operations_ns = job.cpu_ms[stage] as f64 * 1_000_000.0;
-            let iterations = (operations_ns * iters_per_ns).round().clamp(1.0, 500_000_000.0) as u64;
-            let start_cpu = thread_cpu_ns();
-            cpu_burn(iterations);
-            let cpu_elapsed = thread_cpu_ns() - start_cpu;
-            let sample_time = mono_ns();
-            // Publish measured computation cost before a potentially blocking output write.
-            tel.change(|s| {
-                s.count[stage] += 1;
-                s.compute_cpu_ns[stage] += cpu_elapsed;
-                s.last_sample_ns[stage] = sample_time;
-            });
-            if stage < 2 { queues[stage + 1].push(job, Some(stage))?; }
-            else {
-                job.finish_ns.store(mono_ns(), Ordering::Release);
-                tel.change(|s| { s.held[stage] = 0; s.completed += 1; });
+fn worker(
+    stage: usize,
+    p: Arc<Pipeline>,
+    c: Config,
+    mut completions: Option<File>,
+    mut events: File,
+    ready: mpsc::Sender<()>,
+) -> io::Result<()> {
+    let result = (|| {
+        pin_current_thread(&c.worker_cpus)?;
+        let tid = gettid()?;
+        let _registration = if c.sched_ext {
+            Some(Registration::enter(stage)?)
+        } else {
+            None
+        };
+        let identity = thread_observation(std::process::id(), tid)?;
+        {
+            let mut s = p.state.lock().unwrap();
+            s.snapshot.worker_tids[stage] = tid;
+            s.snapshot.worker_start_ticks[stage] = identity.start_ticks;
+        }
+        ready.send(()).map_err(io::Error::other)?;
+        drop(ready);
+        let mut last_phase = None;
+        while let Some(job) = p.pop(stage) {
+            let began = mono_ns();
+            if last_phase != Some(job.spec.phase) {
+                writeln!(events, "{stage},{},{},{began}", job.spec.id, job.spec.phase)?;
+                last_phase = Some(job.spec.phase);
+            }
+            let cpu = thread_cpu_ns();
+            cpu_burn(job.spec.iterations[stage]);
+            let elapsed = thread_cpu_ns() - cpu;
+            let now = mono_ns();
+            {
+                let mut s = p.state.lock().unwrap();
+                s.snapshot.count[stage] += 1;
+                s.snapshot.compute_cpu_ns[stage] += elapsed;
+                s.snapshot.last_sample_ns[stage] = now;
+            }
+            if stage < 2 {
+                p.push(stage + 1, job, Some(stage))?;
+            } else {
+                {
+                    p.state.lock().unwrap().snapshot.worker_state[stage] = 5;
+                }
+                job.finished.store(now, Ordering::Release);
+                // One userspace write_all per row. Preserve and classify a partial tail
+                // if interrupted; fsync at normal completion is not crash recovery.
+                completions
+                    .as_mut()
+                    .unwrap()
+                    .write_all(format!("{},{}\n", job.spec.id, now).as_bytes())?;
+                let mut s = p.state.lock().unwrap();
+                s.snapshot.completed += 1;
+                s.snapshot.held[stage] = 0;
             }
         }
+        {
+            let mut s = p.state.lock().unwrap();
+            // Serialize the terminal OS sample with observer reads. Sampling
+            // before this lock can overwrite a newer observer CPU counter.
+            let obs = thread_observation(std::process::id(), tid)?;
+            s.snapshot.worker_state[stage] = WORKER_FINISHED;
+            s.snapshot.worker_cpu_ns[stage] = obs.cpu_ns;
+            s.snapshot.runnable_delay_ns[stage] = obs.runnable_delay_ns;
+            s.snapshot.os_state[stage] = b'X' as u32;
+        }
+        if let Some(f) = completions {
+            f.sync_data()?;
+        }
+        events.sync_data()?;
         Ok(())
-    };
-    let result = run();
-    if result.is_err() { for q in &queues { q.close(); } }
-    if stage < 2 { queues[stage + 1].close(); }
-    result
-}
-fn save(jobs: &[Arc<Job>], path: &PathBuf) -> io::Result<()> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) { fs::create_dir_all(dir)?; }
-    let mut f = File::create(path)?;
-    writeln!(f, "id,phase,intended_ns,finished_ns,latency_ms,cost_a_ms,cost_b_ms,cost_c_ms")?;
-    let mut latencies = Vec::with_capacity(jobs.len());
-    let mut last = 0;
-    for job in jobs {
-        let finished = job.finish_ns.load(Ordering::Acquire);
-        if finished <= job.intended_ns { return Err(io::Error::new(io::ErrorKind::Other, "incomplete request; do not report completed-only latency")); }
-        let latency_ms = (finished - job.intended_ns) as f64 / 1e6;
-        latencies.push(latency_ms);
-        last = last.max(finished);
-        writeln!(f, "{},{},{},{},{:.5},{},{},{}", job.id, job.phase, job.intended_ns, finished,
-            latency_ms, job.cpu_ms[0], job.cpu_ms[1], job.cpu_ms[2])?;
-    }
-    latencies.sort_by(f64::total_cmp);
-    let p = |q: f64| latencies[((latencies.len() - 1) as f64 * q) as usize];
-    let mean = latencies.iter().sum::<f64>() / latencies.len() as f64;
-    let runtime_s = (last - jobs[0].intended_ns) as f64 / 1e9;
-    println!("completed={} avg_ms={:.3} p95_ms={:.3} p99_ms={:.3} jobs_per_s={:.1}",
-        jobs.len(), mean, p(0.95), p(0.99), jobs.len() as f64 / runtime_s);
-    println!("full-run unfinished-job area = {:.2} job*ms (sum of latencies); csv={}",
-        latencies.iter().sum::<f64>(), path.display());
-    Ok(())
-}
-fn run() -> io::Result<()> {
-    let c = config()?;
-    if c.capacity > u32::MAX as usize { return Err(invalid("capacity exceeds u32")); }
-    let iters_per_ns = calibrate();
-    eprintln!("[bpos-benchmark] calibration {:.4} iterations/CPU-ns", iters_per_ns);
-    let map = TelemetryMap::create(&c.telemetry, c.capacity as u32)?;
-    let tel = Arc::new(Telemetry::new(map, c.capacity));
-    let queues: Vec<Arc<Queue>> = (0..3).map(|i| Arc::new(Queue::new(i, c.capacity, Arc::clone(&tel)))).collect();
-    let mut threads = Vec::new();
-    for stage in 0..3 {
-        let q = queues.clone(); let t = Arc::clone(&tel); let conf = c.clone();
-        threads.push(thread::spawn(move || worker(stage, q, t, conf, iters_per_ns)));
-    }
-    if let Some(cpu) = c.generator_cpu { pin_current_thread(&[cpu])?; }
-    let costs = [[2,3,4], [4,2,3], [3,4,2]];
-    let start_ns = mono_ns() + c.delay_ms * 1_000_000;
-    let jobs: Vec<Arc<Job>> = (0..c.jobs).map(|id| {
-        let phase = id / c.phase_jobs;
-        Arc::new(Job { id, phase, intended_ns: start_ns + (id as f64 * 1e9 / c.rate) as u64,
-            cpu_ms: costs[phase % 3], finish_ns: AtomicU64::new(0) })
-    }).collect();
-    let mut producer_result = Ok(());
-    for job in &jobs {
-        spin_until(job.intended_ns);
-        tel.change(|s| s.offered += 1);
-        if let Err(e) = queues[0].push(Arc::clone(job), None) { producer_result = Err(e); break; }
-    }
-    queues[0].close();
-    let mut worker_error = None;
-    for handle in threads {
-        match handle.join() {
-            Ok(Ok(())) => {},
-            Ok(Err(e)) => { eprintln!("[bpos-benchmark] worker error: {e}"); worker_error = Some(e); },
-            Err(_) => { worker_error = Some(io::Error::new(io::ErrorKind::Other, "worker panicked")); },
+    })();
+    if result.is_err() {
+        for i in 0..3 {
+            p.close(i);
         }
     }
-    tel.change(|s| s.done = true);
-    let result = producer_result.and_then(|_| worker_error.map_or(Ok(()), Err)).and_then(|_| save(&jobs, &c.csv));
-    // Allow the controller to read the terminal snapshot; it can keep a mapped fd after unlink.
-    thread::sleep(Duration::from_millis(100));
-    let _ = fs::remove_file(&c.telemetry);
+    if stage < 2 {
+        p.close(stage + 1);
+    }
     result
 }
-fn main() { if let Err(e) = run() { eprintln!("bpos-benchmark: {e}"); std::process::exit(1); } }
+fn output(path: PathBuf, header: &str) -> io::Result<File> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let mut f = File::create_new(path)?;
+    writeln!(f, "{header}")?;
+    Ok(f)
+}
+fn observe(
+    p: Arc<Pipeline>,
+    map: Arc<TelemetryMap>,
+    stop: Arc<AtomicBool>,
+    c: Config,
+    mut log: File,
+    ready: mpsc::Sender<()>,
+) -> io::Result<()> {
+    pin_current_thread(&[c.generator_cpu])?;
+    let started = mono_ns();
+    let start_cpu = thread_cpu_ns();
+    ready.send(()).map_err(io::Error::other)?;
+    drop(ready);
+    let mut samples = 0u64;
+    let mut runtime_policy = [-1; 3];
+    let mut actual_cpu = [-1; 3];
+    loop {
+        let terminal = stop.load(Ordering::Acquire);
+        // Fault injection leaves this timer running but never refreshes observations.
+        let frozen = c
+            .freeze_after_ms
+            .is_some_and(|ms| mono_ns() - started >= ms * 1_000_000);
+        if !frozen {
+            let sample_start = mono_ns();
+            if let Ok(mut state) = p.state.try_lock() {
+                let mut healthy = true;
+                for i in 0..3 {
+                    if state.snapshot.worker_state[i] == WORKER_FINISHED {
+                        continue;
+                    }
+                    let tid = state.snapshot.worker_tids[i];
+                    match thread_observation(std::process::id(), tid) {
+                        Ok(o)
+                            if tid != 0
+                                && o.start_ticks == state.snapshot.worker_start_ticks[i] =>
+                        {
+                            state.snapshot.worker_cpu_ns[i] = o.cpu_ns;
+                            state.snapshot.runnable_delay_ns[i] = o.runnable_delay_ns;
+                            state.snapshot.os_state[i] = o.state as u32;
+                            runtime_policy[i] = o.policy;
+                            actual_cpu[i] = o.cpu;
+                            if !matches!(o.state, b'R' | b'S' | b'D') {
+                                healthy = false;
+                            }
+                        }
+                        _ => healthy = false,
+                    }
+                }
+                let now = mono_ns();
+                let observation_duration_ns = now - sample_start;
+                healthy &= observation_duration_ns <= c.observer_ms * 1_000_000;
+                state.snapshot.observed_mono_ns = sample_start;
+                state.snapshot.healthy = healthy;
+                let snap = state.snapshot;
+                map.publish(&snap);
+                samples += 1;
+                // The single state lock protects queues, counters, and state transitions.
+                drop(state);
+                for i in 0..3 {
+                    writeln!(
+                        log,
+                        "{sample_start},{},{},{},{i},{},{},{},{},{},{},{},{},{},{},{},{observation_duration_ns},{},{},{}",
+                        snap.run_id,
+                        u32::from(healthy),
+                        u32::from(snap.done),
+                        snap.queued[i],
+                        snap.held[i],
+                        snap.worker_state[i],
+                        snap.os_state[i],
+                        snap.worker_tids[i],
+                        snap.worker_cpu_ns[i],
+                        snap.runnable_delay_ns[i],
+                        snap.count[i],
+                        snap.compute_cpu_ns[i],
+                        snap.stage_phase[i],
+                        snap.last_sample_ns[i],
+                        runtime_policy[i],
+                        actual_cpu[i],
+                        snap.worker_start_ticks[i]
+                    )?;
+                }
+            }
+        }
+        if terminal {
+            break;
+        }
+        thread::sleep(Duration::from_millis(c.observer_ms));
+    }
+    log.sync_data()?;
+    eprintln!(
+        "observer_cpu_ns={} observer_wall_ns={} observer_samples={samples}",
+        thread_cpu_ns() - start_cpu,
+        mono_ns() - started
+    );
+    Ok(())
+}
+struct OwnedTelemetry {
+    map: Arc<TelemetryMap>,
+    path: PathBuf,
+}
+impl Drop for OwnedTelemetry {
+    fn drop(&mut self) {
+        if self.map.is_current(&self.path).unwrap_or(false) {
+            if let Err(e) = fs::remove_file(&self.path) {
+                eprintln!("telemetry cleanup: {e}");
+            }
+        }
+    }
+}
+
+fn replay(p: &Pipeline, jobs: &[Arc<Job>], arrivals: File, start: u64) -> io::Result<()> {
+    let mut arrivals = BufWriter::new(arrivals);
+    for job in jobs {
+        let Request {
+            id,
+            phase,
+            offset,
+            iterations: [a, b, c],
+        } = job.spec;
+        let intended = start + offset;
+        writeln!(arrivals, "{id},{phase},{intended},{a},{b},{c}")?;
+    }
+    arrivals.flush()?;
+    arrivals.get_ref().sync_data()?;
+    let now = mono_ns();
+    let first_arrival = start + jobs[0].spec.offset;
+    if now > first_arrival {
+        return Err(io::Error::other(format!(
+            "arrivals journal missed the first scheduled arrival by {} ns. Increase --delay-ms",
+            now - first_arrival
+        )));
+    }
+
+    for job in jobs {
+        let intended = start + job.spec.offset;
+        let now = mono_ns();
+        if intended > now {
+            thread::sleep(Duration::from_nanos(intended - now));
+        }
+        p.state.lock().unwrap().snapshot.offered += 1;
+        p.push(0, job.clone(), None)?;
+    }
+    Ok(())
+}
+
+fn run() -> io::Result<()> {
+    let c = config()?;
+    pin_current_thread(&[c.generator_cpu])?;
+    let specs = if let Some(path) = &c.manifest {
+        parse_manifest(&fs::read_to_string(path)?)?
+    } else {
+        eprintln!("synthetic fixed operations; no per-invocation calibration");
+        (0..c.jobs)
+            .map(|id| Request {
+                id,
+                phase: (id / c.phase_jobs) as u64,
+                offset: (id as f64 * 1e9 / c.rate) as u64,
+                iterations: [[2, 3, 4], [4, 2, 3], [3, 4, 2]][(id / c.phase_jobs) % 3]
+                    .map(|v| v * c.ops_per_ms),
+            })
+            .collect()
+    };
+    let delay_ns = c
+        .delay_ms
+        .checked_mul(1_000_000)
+        .ok_or_else(|| invalid("--delay-ms overflow"))?;
+    let last_offset = specs.last().expect("workload is nonempty").offset;
+    let jobs: Vec<_> = specs
+        .into_iter()
+        .map(|spec| {
+            Arc::new(Job {
+                spec,
+                finished: AtomicU64::new(0),
+            })
+        })
+        .collect();
+    let arrivals = output(
+        c.csv.with_extension("arrivals.csv"),
+        "id,phase,intended_ns,iterations_a,iterations_b,iterations_c",
+    )?;
+    let completions = output(c.csv.with_extension("completions.csv"), "id,finished_ns")?;
+    completions.sync_data()?;
+    let obslog=output(c.csv.with_extension("observations.csv"),"time_ns,run_id,healthy,done,stage,queued,held,worker_state,os_state,tid,cpu_ns,runnable_delay_ns,count,compute_cpu_ns,phase,last_sample_ns,observation_duration_ns,runtime_policy,actual_cpu,start_ticks")?;
+    let mut final_csv = output(
+        c.csv.clone(),
+        "id,phase,intended_ns,finished_ns,latency_ms,iterations_a,iterations_b,iterations_c",
+    )?;
+    let mut event_files = Vec::new();
+    for i in 0..3 {
+        event_files.push(output(
+            c.csv.with_extension(format!("stage-{i}.csv")),
+            "stage,id,phase,observed_ns",
+        )?);
+    }
+    let map = Arc::new(TelemetryMap::create(&c.telemetry, c.capacity as u32)?);
+    let _owned = OwnedTelemetry {
+        map: map.clone(),
+        path: c.telemetry.clone(),
+    };
+    let snap = Snapshot {
+        capacity: c.capacity as u32,
+        run_id: mono_ns(),
+        source_pid: std::process::id(),
+        source_start_ticks: process_identity(std::process::id())?.0,
+        ..Snapshot::default()
+    };
+    map.publish(&snap);
+    let p = Arc::new(Pipeline {
+        state: Mutex::new(State {
+            queues: std::array::from_fn(|_| VecDeque::new()),
+            closed: [false; 3],
+            snapshot: snap,
+        }),
+        changed: Condvar::new(),
+        cap: c.capacity,
+    });
+    let (ready, started) = mpsc::channel();
+    let mut workers = Vec::new();
+    let mut completion_file = Some(completions);
+    for (i, events) in event_files.into_iter().enumerate() {
+        let (p, c) = (p.clone(), c.clone());
+        let f = if i == 2 { completion_file.take() } else { None };
+        let ready = ready.clone();
+        workers.push(thread::spawn(move || worker(i, p, c, f, events, ready)));
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (op, om, os, oc) = (p.clone(), map.clone(), stop.clone(), c.clone());
+    let observer = thread::spawn(move || observe(op, om, os, oc, obslog, ready));
+    let preparation = (0..=workers.len()).try_for_each(|_| {
+        started
+            .recv()
+            .map_err(|_| io::Error::other("worker or observer exited during setup"))
+    });
+    // Arm the replay only once every thread has finished affinity and worker
+    // enrollment. Journal the absolute schedule before admitting any request.
+    let start = preparation.and_then(|()| {
+        mono_ns()
+            .checked_add(delay_ns)
+            .filter(|&start| start.checked_add(last_offset).is_some())
+            .ok_or_else(|| invalid("arrival schedule overflows the monotonic clock"))
+    });
+    let (start, mut failed) = match start {
+        Ok(start) => (Some(start), replay(&p, &jobs, arrivals, start).err()),
+        Err(e) => (None, Some(e)),
+    };
+    p.close(0);
+    for h in workers {
+        match h.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => failed = Some(e),
+            Err(_) => failed = Some(io::Error::other("worker panicked")),
+        }
+    }
+    {
+        p.state.lock().unwrap().snapshot.done = failed.is_none();
+    }
+    // Keep fresh terminal observations available until the controller has reset
+    // its backend and flushed its receipt, with a finite standalone/fault limit.
+    let ack_timeout_ms = if c.require_controller {
+        c.observer_ms + MAX_CONTROLLER_INTERVAL_MS + TERMINAL_ACK_GRACE_MS
+    } else {
+        TERMINAL_ACK_GRACE_MS
+    };
+    let ack_deadline = Instant::now() + Duration::from_millis(ack_timeout_ms);
+    while failed.is_none()
+        && !map.terminal_acknowledged(snap.run_id)
+        && Instant::now() < ack_deadline
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
+    if c.require_controller && failed.is_none() && !map.terminal_acknowledged(snap.run_id) {
+        failed = Some(io::Error::other(
+            "terminal controller acknowledgement timed out",
+        ));
+    }
+    stop.store(true, Ordering::Release);
+    if let Err(e) = observer
+        .join()
+        .map_err(|_| io::Error::other("observer panicked"))?
+    {
+        failed = Some(e);
+    }
+    if let Some(start) = start {
+        for job in &jobs {
+            let Request {
+                id,
+                phase,
+                offset,
+                iterations: [a, b, c],
+            } = job.spec;
+            let intended = start + offset;
+            let finished = job.finished.load(Ordering::Acquire);
+            let latency_ms = if finished >= intended {
+                (finished - intended) as f64 / 1e6
+            } else {
+                f64::NAN
+            };
+            writeln!(
+                final_csv,
+                "{id},{phase},{intended},{finished},{latency_ms},{a},{b},{c}"
+            )?;
+        }
+    }
+    final_csv.sync_data()?;
+    eprintln!(
+        "completed={}/{} run_id={} start_ns={}",
+        p.state.lock().unwrap().snapshot.completed,
+        jobs.len(),
+        snap.run_id,
+        start.map_or_else(|| "unarmed".to_string(), |start| start.to_string())
+    );
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("bpos-benchmark: {e}");
+        std::process::exit(1);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn manifest_rejects_missing_ids_and_changed_work() {
+        let header = "id,phase,offset_ns,iterations_a,iterations_b,iterations_c\n";
+        assert!(parse_manifest(&format!("{header}0,0,0,2,3,4\n1,1,10,4,2,3\n")).is_ok());
+        for body in [
+            "1,0,0,2,3,4\n",
+            "0,0,0,2,3,4\n1,1,10,4,2,4\n",
+            "0,0,0,2,3,4\n1,1,0,4,2,3\n",
+        ] {
+            assert!(parse_manifest(&format!("{header}{body}")).is_err());
+        }
+    }
+}

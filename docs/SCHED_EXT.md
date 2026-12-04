@@ -6,6 +6,11 @@ November 13 with Ubuntu kernel **7.0.0-43-generic** and matching source package
 7.0's task-vtime setter. Other kernels are unverified.
 See [the validation record and screenshot](VALIDATION.md).
 
+November 30 continuation: coherent publication and repeated CPU-allocation
+response are now verified. Use [the M1/M2 protocol and finite runners](WEIGHT_PUBLICATION.md)
+for the current 32-byte map ABI and raw evidence. The historical callback
+instructions below remain useful for a short attachment check.
+
 After building, the finite automated check is:
 
 ```bash
@@ -101,8 +106,8 @@ No permission to the pin? Run under sudo (the Rust binaries were compiled as you
 ## Caveats
 
 - Partial switching (`SCX_OPS_SWITCH_PARTIAL`) enrolls only explicit `SCHED_EXT` threads. Fair-class tasks have higher class precedence. This requires controlled affinity; positive weights are not absolute CPU reservations.
-- No proactive wakeup preemption is implemented. Initial slice is **1 ms**; this is an experimental parameter.
-- The C BPF code includes task-local execution-time snapshots instead of charging full slices on voluntary yield. Verifier compatibility remains to be tested on the target kernel.
-- Shared BPF map value updates with an `epoch` field are not claimed to provide a fully atomic multi-field read under every concurrent interleaving. For the production experiment, validate whole-vector consistency or adopt a double-buffer/sequence protocol.
+- No proactive wakeup preemption is implemented. Custom enqueue assigns **1 ms**; default paths can assign other slices, and actual execution can overrun the assigned slice. The November 30 trace measures both assigned slices and run durations.
+- Task-local execution-time and effective-weight snapshots passed the verifier and live allocation checks on the recorded kernel.
+- The current 32-byte weight slot uses `bpf_spin_lock` in BPF and `BPF_F_LOCK` for userspace updates/lookups. Epochs are identifiers. See the synchronization argument and observed stress results in [WEIGHT_PUBLICATION.md](WEIGHT_PUBLICATION.md).
 - This is educational code, not a production CPU scheduler. `sched_ext` automatically falls back on errors, but faults can still harm latency while testing.
 - Compare the stock v6.17 example: https://github.com/torvalds/linux/blob/v6.17/tools/sched_ext/scx_simple.bpf.c

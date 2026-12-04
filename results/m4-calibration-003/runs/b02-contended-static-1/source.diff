@@ -1,0 +1,3740 @@
+diff --git a/Makefile b/Makefile
+index 162d8ee..0ca8c4e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -5,6 +5,7 @@ build:
+ 	cargo build --release --workspace
+ test:
+ 	cargo test --workspace
++	python3 -m unittest discover -s scripts -p 'test_*.py'
+ fmt:
+ 	cargo fmt --all
+ 	(cd crates/bpos-loader && cargo fmt)
+diff --git a/README.md b/README.md
+index 27b17e0..a892aa5 100644
+--- a/README.md
++++ b/README.md
+@@ -4,7 +4,7 @@
+ 
+ A research prototype studying whether adaptive CPU allocation improves progress in **lossless, three-stage pipelines** with moving processing costs. Uses a **Rust benchmark and feedback controller** plus a **C/eBPF `sched_ext` CPU scheduler**, loaded by a small **Rust `libbpf-rs` program**.
+ 
+-> **Status — November 13 callback milestone verified; research experiments pending.** The Rust workspace, stock scheduler, and custom C/eBPF scheduler were built and run on ARM64 Ubuntu kernel `7.0.0-43-generic`. All 9 unit tests passed; three workers enrolled in `SCHED_EXT`, custom callbacks executed, and the loader detached cleanly. The code derives from Linux v6.17's `scx_simple` and uses Linux 7.0's task-vtime setter. Performance improvement and live weight response remain unverified. See [`docs/VALIDATION.md`](docs/VALIDATION.md) for logs and the actual VM screenshot.
++> **Status — M0–M2 verified November 30; pipeline experiments pending.** The development baseline, coherent locked weight publication, fault/expiry fallbacks, and repeated single-CPU weight-to-service response passed on ARM64 Ubuntu kernel `7.0.0-43-generic`. Ten Rust tests and six evidence-analysis tests pass. The scheduler derives from Linux v6.17's `scx_simple` and uses Linux 7.0's task-vtime setter. Pipeline performance benefit and observation freshness remain unverified. See [`docs/VALIDATION.md`](docs/VALIDATION.md) for measured results and [`docs/WEIGHT_PUBLICATION.md`](docs/WEIGHT_PUBLICATION.md) for the protocol and reproduction commands.
+ 
+ ## Download, open, and run in VS Code
+ 
+@@ -49,9 +49,10 @@ BackpressureOS_Rust_C_eBPF/
+ |---|---|---|---|
+ | Rust | `bpos-benchmark` | Deterministic open-loop arrivals, bounded queues, CPU work, per-request CSV | Build, smoke, and 75-request SCHED_EXT run verified |
+ | Rust | `bpos-policy` | Cost estimate, smoothing, H1/H2 weight math | Seven policy unit tests passed; performance hypotheses pending |
+-| Rust | `bpos-controller` | Reads shared memory, computes weights, optional single BPF-map update each tick; logs update microseconds | Dry-run verified; live map publishing pending |
++| Rust | `bpos-controller` | Reads shared memory, computes weights, optionally publishes through the locked map API | Publisher API live-verified by the independent harness; adaptive pipeline integration remains pending |
+ | Rust | `bpos-ipc` | Versioned shared-memory snapshot, `BPF_OBJ_GET`/map update, thread enrollment | ABI tests, telemetry, and worker enrollment verified in VM |
+-| C/eBPF | `scx_bpos.bpf.c` | Weighted virtual-time scheduling, `SCHED_EXT` workers only, 1ms slices, callbacks | Verifier/load/custom callbacks verified; weight response pending |
++| C/eBPF | `scx_bpos.bpf.c` | Weighted virtual-time scheduling, worker enrollment, 1ms assignment on custom enqueue, execution diagnostics | Verifier, coherent snapshots, fallback, and repeated weight response verified |
++| Rust | `weight-probe` | Independent busy workers and POSIX thread CPU-clock measurements | Publication stress and three-repetition allocation protocol verified |
+ | Rust | `bpos-loader` | Load/attach struct_ops via libbpf-rs, pin maps, callback counts | Build, attach, counters, and clean detach verified |
+ 
+ The separate loader Cargo manifest keeps the **four-crate userspace workspace free of external dependencies**, so `cargo build --workspace` does not require libbpf. The loader fetches `libbpf-rs = 0.27.2` and `ctrlc` when built explicitly.
+@@ -108,7 +109,7 @@ wait
+ python3 scripts/analyze.py results/requests.csv --phase-jobs 100
+ ```
+ 
+-With the scheduler loaded, start the benchmark with `--sched-ext` and run the controller with `--publish` to write one `{epoch,weights,timestamp}` map value every 20ms. Do not use `--publish` until the map has been pinned by the loader.
++With the scheduler loaded, start the benchmark with `--sched-ext` and run the controller with `--publish` to publish `{epoch,weights,timestamp}` under the map's shared lock every 20ms. The v2 map is 32 bytes including its lock and presence flag. Rebuild BPF and loader together; the publisher rejects the old layout. Publication freshness does not attest to observation freshness. The independent mechanism test is verified; the adaptive pipeline workflow remains an M3–M4 gate.
+ 
+ Other dry-run policy modes: `--mode equal`, `--mode cost`, `--mode frozen --frozen 1,1,1.5`, or `--mode full`. These are **calculations only** until coupled with an actual scheduler/nice adapter.
+ 
+diff --git a/bpf/bpos_wire.h b/bpf/bpos_wire.h
+index 674e19b..bf77e41 100644
+--- a/bpf/bpos_wire.h
++++ b/bpf/bpos_wire.h
+@@ -6,6 +6,7 @@
+ #define BPOS_WEIGHT_SCALE 3000U
+ #define BPOS_EQUAL_WEIGHT 1000U
+ #define BPOS_SLICE_NS 1000000ULL
++#define BPOS_PUBLICATION_TTL_NS 250000000ULL
+ #define BPOS_MAP_WEIGHTS "/sys/fs/bpf/bpos_stage_weights"
+ #define BPOS_MAP_TASKS   "/sys/fs/bpf/bpos_stage_tids"
+ struct bpos_weight_vector {
+@@ -17,4 +18,43 @@ struct bpos_stage_entry {
+     __u32 stage;
+     __u32 reserved;
+ };
++/* The lock is a BTF-recognized top-level field. Userspace MUST use BPF_F_LOCK.
++ * Do not copy/update this map through an ordinary unlocked map update. */
++struct bpos_weight_state {
++    struct bpf_spin_lock lock;
++    __u32 present;
++    struct bpos_weight_vector value;
++};
++enum bpos_weight_reason {
++    BPOS_VALID = 0,
++    BPOS_NO_STAGE = 1,
++    BPOS_BAD_STAGE = 2,
++    BPOS_NO_PUBLICATION = 3,
++    BPOS_ZERO_TIME = 4,
++    BPOS_FUTURE = 5,
++    BPOS_STALE = 6,
++    BPOS_BAD_WEIGHT = 7,
++};
++/* One event per stopping callback: the tuple actually selected at running,
++ * followed by that execution's duration and custom-enqueue path marker. */
++struct bpos_run_event {
++    __u64 read_begin_ns;
++    __u64 read_ns;
++    __u64 start_ns;
++    __u64 stop_ns;
++    __u64 slice_ns;
++    __u64 remaining_slice_ns;
++    struct bpos_weight_vector publication;
++    __u32 tid;
++    __u32 stage;
++    __u32 cpu;
++    __u32 effective_weight;
++    __u32 reason;
++    __u32 custom_enqueue;
++    __u32 runnable;
++    __u32 present;
++};
++_Static_assert(sizeof(struct bpos_weight_vector) == 24, "weight vector ABI");
++_Static_assert(sizeof(struct bpos_weight_state) == 32, "weight state ABI");
++_Static_assert(sizeof(struct bpos_run_event) == 104, "run event ABI");
+ #endif
+diff --git a/bpf/scx_bpos.bpf.c b/bpf/scx_bpos.bpf.c
+index 9a1722b..a19a64a 100644
+--- a/bpf/scx_bpos.bpf.c
++++ b/bpf/scx_bpos.bpf.c
+@@ -19,7 +19,9 @@ struct {
+     __uint(type, BPF_MAP_TYPE_ARRAY);
+     __type(key, u32);
+     __type(value, u64);
+-    __uint(max_entries, 2); /* enqueue=0, running=1 */
++    /* enqueue, running, dispatch, moved, stopping, event drops,
++     * storage failures, running without custom enqueue */
++    __uint(max_entries, 8);
+ } counters SEC(".maps");
+ struct {
+     __uint(type, BPF_MAP_TYPE_HASH);
+@@ -30,10 +32,25 @@ struct {
+ struct {
+     __uint(type, BPF_MAP_TYPE_ARRAY);
+     __type(key, u32);
+-    __type(value, struct bpos_weight_vector);
++    __type(value, struct bpos_weight_state);
+     __uint(max_entries, 1);
+ } stage_weights SEC(".maps");
+-struct run_info { u64 start_ns; u32 charged_weight; u32 reserved; };
++struct {
++    __uint(type, BPF_MAP_TYPE_RINGBUF);
++    __uint(max_entries, 1 << 22);
++} run_events SEC(".maps");
++/* Validation instrumentation is opt-in through a one-entry config map. */
++struct {
++    __uint(type, BPF_MAP_TYPE_ARRAY);
++    __type(key, u32);
++    __type(value, u32);
++    __uint(max_entries, 1);
++} diagnostics SEC(".maps");
++struct run_info {
++    struct bpos_run_event event;
++    u32 queued;
++    u32 reserved;
++};
+ struct {
+     __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+     __type(key, int);
+@@ -47,26 +64,61 @@ static __always_inline u64 bump(u32 index)
+     if (!p) return 0;
+     return __sync_fetch_and_add(p, 1);
+ }
+-static __always_inline u32 weight_of(struct task_struct *p)
++static __always_inline void snapshot_weight(struct task_struct *p,
++                                            struct bpos_run_event *event)
+ {
+     u32 tid = BPF_CORE_READ(p, pid), zero = 0;
+     struct bpos_stage_entry *e = bpf_map_lookup_elem(&stage_by_tid, &tid);
+-    struct bpos_weight_vector *v = bpf_map_lookup_elem(&stage_weights, &zero);
+-    if (!e || !v) return BPOS_EQUAL_WEIGHT;
++    struct bpos_weight_state *state = bpf_map_lookup_elem(&stage_weights, &zero);
++    struct bpos_weight_vector v = {};
++    u32 present = 0;
++    event->tid = tid;
++    event->stage = BPOS_STAGES;
++    event->effective_weight = BPOS_EQUAL_WEIGHT;
++    event->read_begin_ns = bpf_ktime_get_ns();
++    if (state) {
++        /* Same lock as BPF_MAP_UPDATE_ELEM(BPF_F_LOCK). No helpers in here.
++         * The array element is never deleted/replaced. Copy the whole tuple
++         * once; all validation and charging use only this local snapshot. */
++        bpf_spin_lock(&state->lock);
++        present = state->present;
++        v = state->value;
++        bpf_spin_unlock(&state->lock);
++    }
++    event->publication = v;
++    event->present = present;
++    u64 now = bpf_ktime_get_ns();
++    event->read_ns = now;
++    if (!e) { event->reason = BPOS_NO_STAGE; return; }
+     /* A map value can change across helper calls. Keep one checked index. */
+     u32 stage = READ_ONCE(e->stage);
+-    if (stage >= BPOS_STAGES) return BPOS_EQUAL_WEIGHT;
+-    u64 now = bpf_ktime_get_ns();
+-    if (!v->updated_mono_ns || now < v->updated_mono_ns ||
+-        now - v->updated_mono_ns > 250000000ULL) return BPOS_EQUAL_WEIGHT;
+-    u32 w = v->stage[stage];
+-    return (w >= 150 && w <= 2700) ? w : BPOS_EQUAL_WEIGHT;
++    event->stage = stage;
++    if (stage >= BPOS_STAGES) { event->reason = BPOS_BAD_STAGE; return; }
++    if (!present) { event->reason = BPOS_NO_PUBLICATION; return; }
++    if (!v.updated_mono_ns) { event->reason = BPOS_ZERO_TIME; return; }
++    if (now < v.updated_mono_ns) { event->reason = BPOS_FUTURE; return; }
++    if (now - v.updated_mono_ns > BPOS_PUBLICATION_TTL_NS) {
++        event->reason = BPOS_STALE; return;
++    }
++    /* Reject the entire vector, so all stages use the same fallback policy. */
++    if (v.stage[0] < 150 || v.stage[0] > 2700 ||
++        v.stage[1] < 150 || v.stage[1] > 2700 ||
++        v.stage[2] < 150 || v.stage[2] > 2700 ||
++        v.stage[0] + v.stage[1] + v.stage[2] != BPOS_WEIGHT_SCALE) {
++        event->reason = BPOS_BAD_WEIGHT; return;
++    }
++    event->effective_weight = v.stage[stage];
++    event->reason = BPOS_VALID;
+ }
+ void BPF_STRUCT_OPS(bpos_enqueue, struct task_struct *p, u64 flags)
+ {
+     u64 count = bump(0);
+     if (count < 5)
+         bpf_printk("BackpressureOS enqueue callback tid=%u", BPF_CORE_READ(p, pid));
++    struct run_info *r = bpf_task_storage_get(&running_info, p, 0,
++                                              BPF_LOCAL_STORAGE_GET_F_CREATE);
++    if (r) r->queued = 1;
++    else bump(6);
+     u64 v = p->scx.dsq_vtime;
+     if (time_before(v, vtime_now - BPOS_SLICE_NS))
+         v = vtime_now - BPOS_SLICE_NS;
+@@ -74,7 +126,8 @@ void BPF_STRUCT_OPS(bpos_enqueue, struct task_struct *p, u64 flags)
+ }
+ void BPF_STRUCT_OPS(bpos_dispatch, s32 cpu, struct task_struct *prev)
+ {
+-    scx_bpf_dsq_move_to_local(BPOS_DSQ);
++    bump(2);
++    if (scx_bpf_dsq_move_to_local(BPOS_DSQ)) bump(3);
+ }
+ void BPF_STRUCT_OPS(bpos_running, struct task_struct *p)
+ {
+@@ -84,21 +137,35 @@ void BPF_STRUCT_OPS(bpos_running, struct task_struct *p)
+     struct run_info *r = bpf_task_storage_get(&running_info, p, 0,
+                                                BPF_LOCAL_STORAGE_GET_F_CREATE);
+     if (r) {
+-        r->start_ns = bpf_ktime_get_ns();
+-        r->charged_weight = weight_of(p);
+-    }
++        snapshot_weight(p, &r->event);
++        r->event.start_ns = bpf_ktime_get_ns();
++        r->event.cpu = bpf_get_smp_processor_id();
++        r->event.slice_ns = p->scx.slice;
++        r->event.custom_enqueue = r->queued;
++        r->queued = 0;
++        if (!r->event.custom_enqueue) bump(7);
++    } else bump(6);
+ }
+ void BPF_STRUCT_OPS(bpos_stopping, struct task_struct *p, bool runnable)
+ {
+     struct run_info *r = bpf_task_storage_get(&running_info, p, 0, 0);
+-    if (!r || !r->start_ns) return;
++    bump(4);
++    if (!r || !r->event.start_ns) return;
+     u64 now = bpf_ktime_get_ns();
+-    u64 ran = now > r->start_ns ? now - r->start_ns : 0;
++    u64 ran = now > r->event.start_ns ? now - r->event.start_ns : 0;
+     /* One run should be short; cap pathological intervals to bound arithmetic. */
+     if (ran > 1000000000ULL) ran = 1000000000ULL;
+-    u32 weight = r->charged_weight ? r->charged_weight : BPOS_EQUAL_WEIGHT;
++    u32 weight = r->event.effective_weight;
+     scx_bpf_task_set_dsq_vtime(p, p->scx.dsq_vtime + ran * BPOS_EQUAL_WEIGHT / weight);
+-    r->start_ns = 0;
++    u32 zero = 0;
++    u32 *enabled = bpf_map_lookup_elem(&diagnostics, &zero);
++    if (enabled && *enabled) {
++        r->event.stop_ns = now;
++        r->event.remaining_slice_ns = p->scx.slice;
++        r->event.runnable = runnable;
++        if (bpf_ringbuf_output(&run_events, &r->event, sizeof(r->event), 0)) bump(5);
++    }
++    r->event.start_ns = 0;
+ }
+ void BPF_STRUCT_OPS(bpos_enable, struct task_struct *p)
+ {
+diff --git a/crates/bpos-benchmark/src/main.rs b/crates/bpos-benchmark/src/main.rs
+index 96f2cac..d3566e9 100644
+--- a/crates/bpos-benchmark/src/main.rs
++++ b/crates/bpos-benchmark/src/main.rs
+@@ -1,236 +1,650 @@
+-//! Reproducible three-stage CPU pipeline. All requests are generated from a
+-//! fixed open-loop trace. Blocking bounded queues are identical across policies.
+-use bpos_ipc::{gettid, mono_ns, parse_cpus, pin_current_thread, set_sched_ext,
+-    thread_cpu_ns, BpfMapFile, Snapshot, StageEntry, TelemetryMap, TASKS_PATH, TELEMETRY_PATH};
++//! Fixed-operation pipeline replay with authoritative observations and durable logs.
++use bpos_ipc::{
++    gettid, mono_ns, parse_cpus, pin_current_thread, process_identity, set_sched_ext,
++    thread_cpu_ns, thread_observation, BpfMapFile, Snapshot, StageEntry, TelemetryMap, TASKS_PATH,
++    TELEMETRY_PATH,
++};
+ use std::collections::VecDeque;
+ use std::fs::{self, File};
+ use std::io::{self, Write};
+ use std::path::PathBuf;
+-use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::{Arc, Condvar, Mutex};
+ use std::thread;
+ use std::time::Duration;
+ 
++fn invalid(e: impl ToString) -> io::Error {
++    io::Error::new(io::ErrorKind::InvalidInput, e.to_string())
++}
+ #[derive(Clone)]
+ struct Config {
+-    jobs: usize, capacity: usize, phase_jobs: usize, rate: f64, delay_ms: u64,
+-    worker_cpus: Vec<usize>, generator_cpu: Option<usize>,
+-    sched_ext: bool, csv: PathBuf, telemetry: PathBuf,
+-}
+-impl Default for Config {
+-    fn default() -> Self {
+-        Self { jobs: 360, capacity: 16, phase_jobs: 120, rate: 130.0,
+-            delay_ms: 1500, worker_cpus: Vec::new(), generator_cpu: None,
+-            sched_ext: false, csv: "results/requests.csv".into(), telemetry: TELEMETRY_PATH.into() }
+-    }
++    manifest: Option<PathBuf>,
++    jobs: usize,
++    phase_jobs: usize,
++    rate: f64,
++    ops_per_ms: u64,
++    capacity: usize,
++    delay_ms: u64,
++    worker_cpus: Vec<usize>,
++    generator_cpu: usize,
++    sched_ext: bool,
++    csv: PathBuf,
++    telemetry: PathBuf,
++    freeze_after_ms: Option<u64>,
++    observer_ms: u64,
++    require_controller: bool,
+ }
+ fn config() -> io::Result<Config> {
+-    let mut c = Config::default();
+-    let mut it = std::env::args().skip(1);
+-    while let Some(arg) = it.next() {
+-        let v = if arg == "--sched-ext" { c.sched_ext = true; continue; }
+-            else if arg == "--help" { println!("Usage: bpos-benchmark [--jobs N] [--rate JOBS_PER_S] [--phase-jobs N] [--capacity K] [--delay-ms N] [--worker-cpus 1,2] [--generator-cpu 0] [--sched-ext] [--csv FILE] [--telemetry /dev/shm/NAME]"); std::process::exit(0); }
+-            else { it.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("missing value for {arg}")))? };
+-        match arg.as_str() {
++    let mut c = Config {
++        manifest: None,
++        jobs: 360,
++        phase_jobs: 120,
++        rate: 130.,
++        ops_per_ms: 400_000,
++        capacity: 16,
++        delay_ms: 1500,
++        worker_cpus: vec![1],
++        generator_cpu: 0,
++        sched_ext: false,
++        csv: "results/requests.csv".into(),
++        telemetry: TELEMETRY_PATH.into(),
++        freeze_after_ms: None,
++        observer_ms: 20,
++        require_controller: false,
++    };
++    let mut args = std::env::args().skip(1);
++    while let Some(a) = args.next() {
++        match a.as_str() {
++            "--help" => {
++                println!("bpos-benchmark --manifest FILE --csv FILE --telemetry /dev/shm/UNIQUE [--worker-cpus 1] [--generator-cpu 0] [--capacity 8] [--delay-ms 1500] [--sched-ext] [--observer-freeze-after-ms N] [--observer-ms 20]; synthetic fallback: --jobs N --phase-jobs N --rate R --ops-per-ms N; --calibrate prints operations per nominal ms");
++                std::process::exit(0);
++            }
++            "--sched-ext" => {
++                c.sched_ext = true;
++                continue;
++            }
++            "--require-controller" => {
++                c.require_controller = true;
++                continue;
++            }
++            "--calibrate" => {
++                cpu_burn(200_000);
++                let t = thread_cpu_ns();
++                cpu_burn(3_000_000);
++                println!(
++                    "{}",
++                    3_000_000u64 * 1_000_000 / (thread_cpu_ns() - t).max(1)
++                );
++                std::process::exit(0);
++            }
++            _ => {}
++        }
++        let v = args
++            .next()
++            .ok_or_else(|| invalid(format!("missing value for {a}")))?;
++        match a.as_str() {
++            "--manifest" => c.manifest = Some(v.into()),
++            "--csv" => c.csv = v.into(),
++            "--telemetry" => c.telemetry = v.into(),
+             "--jobs" => c.jobs = v.parse().map_err(invalid)?,
++            "--phase-jobs" => c.phase_jobs = v.parse().map_err(invalid)?,
+             "--rate" => c.rate = v.parse().map_err(invalid)?,
++            "--ops-per-ms" => c.ops_per_ms = v.parse().map_err(invalid)?,
+             "--capacity" => c.capacity = v.parse().map_err(invalid)?,
+-            "--phase-jobs" => c.phase_jobs = v.parse().map_err(invalid)?,
+             "--delay-ms" => c.delay_ms = v.parse().map_err(invalid)?,
+             "--worker-cpus" => c.worker_cpus = parse_cpus(&v)?,
+-            "--generator-cpu" => c.generator_cpu = Some(v.parse().map_err(invalid)?),
+-            "--csv" => c.csv = v.into(),
+-            "--telemetry" => c.telemetry = v.into(),
+-            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown option {arg}"))),
++            "--generator-cpu" => c.generator_cpu = v.parse().map_err(invalid)?,
++            "--observer-freeze-after-ms" => c.freeze_after_ms = Some(v.parse().map_err(invalid)?),
++            "--observer-ms" => c.observer_ms = v.parse().map_err(invalid)?,
++            _ => return Err(invalid(format!("unknown {a}"))),
+         }
+     }
+-    if c.jobs == 0 || c.phase_jobs == 0 || c.capacity == 0 || !c.rate.is_finite() || c.rate <= 0.0 {
+-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "jobs, phase-jobs, capacity, rate must be positive"));
++    if c.capacity == 0
++        || c.capacity > u32::MAX as usize
++        || c.jobs == 0
++        || c.phase_jobs == 0
++        || !c.rate.is_finite()
++        || c.rate <= 0.
++        || c.ops_per_ms == 0
++        || c.ops_per_ms > 100_000_000
++        || !(1..=1000).contains(&c.observer_ms)
++    {
++        return Err(invalid("invalid workload or observer configuration"));
++    }
++    if c.worker_cpus.contains(&c.generator_cpu) {
++        return Err(invalid("workers and control must use distinct CPUs"));
+     }
+     Ok(c)
+ }
+-fn invalid<E: std::fmt::Display>(e: E) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, e.to_string()) }
+-
+-struct Job { id: usize, phase: usize, intended_ns: u64, cpu_ms: [u32; 3], finish_ns: AtomicU64 }
+-struct Telemetry { map: TelemetryMap, inner: Mutex<Snapshot> }
+-impl Telemetry {
+-    fn new(map: TelemetryMap, cap: usize) -> Self {
+-        let snap = Snapshot { capacity: cap as u32, ..Snapshot::default() };
+-        map.publish(&snap);
+-        Self { map, inner: Mutex::new(snap) }
+-    }
+-    fn change(&self, f: impl FnOnce(&mut Snapshot)) {
+-        let mut guard = self.inner.lock().expect("telemetry mutex poisoned");
+-        f(&mut guard);
+-        self.map.publish(&guard);
+-    }
+-}
+-struct QueueInner { items: VecDeque<Arc<Job>>, closed: bool }
+-struct Queue { stage: usize, capacity: usize, inner: Mutex<QueueInner>, can_read: Condvar, can_write: Condvar, tel: Arc<Telemetry> }
+-impl Queue {
+-    fn new(stage: usize, capacity: usize, tel: Arc<Telemetry>) -> Self {
+-        Self { stage, capacity, tel, inner: Mutex::new(QueueInner { items: VecDeque::with_capacity(capacity), closed: false }),
+-            can_read: Condvar::new(), can_write: Condvar::new() }
+-    }
+-    fn push(&self, job: Arc<Job>, from_stage: Option<usize>) -> io::Result<()> {
+-        let mut guard = self.inner.lock().unwrap();
+-        while guard.items.len() == self.capacity && !guard.closed { guard = self.can_write.wait(guard).unwrap(); }
+-        if guard.closed { return Err(io::Error::new(io::ErrorKind::BrokenPipe, "queue closed")); }
+-        guard.items.push_back(job);
+-        self.tel.change(|s| {
+-            s.queued[self.stage] += 1;
+-            if let Some(from) = from_stage { s.held[from] = 0; }
++#[derive(Clone, Debug)]
++struct Request {
++    id: usize,
++    phase: u64,
++    offset: u64,
++    iterations: [u64; 3],
++}
++fn parse_manifest(text: &str) -> io::Result<Vec<Request>> {
++    let mut lines = text.lines();
++    if lines.next() != Some("id,phase,offset_ns,iterations_a,iterations_b,iterations_c") {
++        return Err(invalid("manifest header/schema mismatch"));
++    }
++    let mut out: Vec<Request> = Vec::new();
++    let mut sum = None;
++    for line in lines {
++        let v: Vec<u64> = line
++            .split(',')
++            .map(str::parse)
++            .collect::<Result<_, _>>()
++            .map_err(invalid)?;
++        if v.len() != 6
++            || v[0] != out.len() as u64
++            || v[3..].iter().any(|&n| n == 0 || n > 500_000_000)
++        {
++            return Err(invalid("invalid manifest row"));
++        }
++        if let Some(last) = out.last() {
++            if v[2] <= last.offset || v[1] < last.phase {
++                return Err(invalid("manifest ordering"));
++            }
++        }
++        let total = v[3..].iter().sum::<u64>();
++        if sum.is_some_and(|n| n != total) {
++            return Err(invalid("unequal total operations"));
++        }
++        sum = Some(total);
++        out.push(Request {
++            id: v[0] as usize,
++            phase: v[1],
++            offset: v[2],
++            iterations: [v[3], v[4], v[5]],
+         });
+-        self.can_read.notify_one();
++    }
++    if out.is_empty() {
++        return Err(invalid("empty manifest"));
++    }
++    Ok(out)
++}
++struct Job {
++    spec: Request,
++    intended: u64,
++    finished: AtomicU64,
++}
++struct State {
++    queues: [VecDeque<Arc<Job>>; 3],
++    closed: [bool; 3],
++    snapshot: Snapshot,
++}
++struct Pipeline {
++    state: Mutex<State>,
++    changed: Condvar,
++    cap: usize,
++}
++impl Pipeline {
++    fn push(&self, stage: usize, job: Arc<Job>, from: Option<usize>) -> io::Result<()> {
++        let mut s = self
++            .state
++            .lock()
++            .map_err(|_| io::Error::other("pipeline poisoned"))?;
++        if let Some(i) = from {
++            s.snapshot.worker_state[i] = 3;
++        }
++        while s.queues[stage].len() == self.cap && !s.closed[stage] {
++            s = self
++                .changed
++                .wait(s)
++                .map_err(|_| io::Error::other("pipeline poisoned"))?;
++        }
++        if s.closed[stage] {
++            return Err(io::Error::other("queue closed"));
++        }
++        s.queues[stage].push_back(job);
++        s.snapshot.queued[stage] = s.queues[stage].len() as u32;
++        if let Some(i) = from {
++            s.snapshot.held[i] = 0;
++            s.snapshot.worker_state[i] = 1;
++        }
++        self.changed.notify_all();
+         Ok(())
+     }
+-    fn pop(&self) -> Option<Arc<Job>> {
+-        let mut guard = self.inner.lock().unwrap();
+-        while guard.items.is_empty() && !guard.closed { guard = self.can_read.wait(guard).unwrap(); }
+-        let job = guard.items.pop_front()?;
+-        self.tel.change(|s| { s.queued[self.stage] -= 1; s.held[self.stage] = 1; });
+-        self.can_write.notify_one();
++    fn pop(&self, stage: usize) -> Option<Arc<Job>> {
++        let mut s = self.state.lock().unwrap();
++        s.snapshot.worker_state[stage] = 1;
++        while s.queues[stage].is_empty() && !s.closed[stage] {
++            s = self.changed.wait(s).unwrap();
++        }
++        let job = s.queues[stage].pop_front()?;
++        s.snapshot.queued[stage] = s.queues[stage].len() as u32;
++        s.snapshot.held[stage] = 1;
++        s.snapshot.worker_state[stage] = 2;
++        s.snapshot.stage_phase[stage] = job.spec.phase;
++        self.changed.notify_all();
+         Some(job)
+     }
+-    fn close(&self) {
+-        let mut guard = self.inner.lock().unwrap(); guard.closed = true;
+-        self.can_read.notify_all(); self.can_write.notify_all();
++    fn close(&self, stage: usize) {
++        let mut s = self.state.lock().unwrap();
++        s.closed[stage] = true;
++        self.changed.notify_all();
+     }
+ }
+-
+-struct ExtRegistration { tid: u32, fd: BpfMapFile }
+-impl ExtRegistration {
++struct Registration {
++    tid: u32,
++    map: BpfMapFile,
++}
++impl Registration {
+     fn enter(stage: usize) -> io::Result<Self> {
+         let tid = gettid()?;
+-        let fd = BpfMapFile::from_pinned(TASKS_PATH)?;
+-        fd.update(&tid, &StageEntry { stage: stage as u32, reserved: 0 })?;
++        let map = BpfMapFile::from_pinned(TASKS_PATH)?;
++        map.update(
++            &tid,
++            &StageEntry {
++                stage: stage as u32,
++                reserved: 0,
++            },
++        )?;
+         if let Err(e) = set_sched_ext(true) {
+-            let _ = fd.delete(&tid);
+-            return Err(io::Error::new(e.kind(), format!("SCHED_EXT enrollment tid={tid}: {e}")));
++            let _ = map.delete(&tid);
++            return Err(e);
+         }
+-        eprintln!("[bpos-benchmark] registered stage={} tid={} SCHED_EXT", stage, tid);
+-        Ok(Self { tid, fd })
++        eprintln!("registered stage={stage} tid={tid} SCHED_EXT");
++        Ok(Self { tid, map })
+     }
+ }
+-impl Drop for ExtRegistration {
+-    fn drop(&mut self) { let _ = set_sched_ext(false); let _ = self.fd.delete(&self.tid); }
++impl Drop for Registration {
++    fn drop(&mut self) {
++        let _ = set_sched_ext(false);
++        let _ = self.map.delete(&self.tid);
++    }
+ }
+-
+ #[inline(never)]
+-fn cpu_burn(iterations: u64) {
+-    let mut value = 0x9e3779b97f4a7c15u64;
+-    for _ in 0..iterations {
+-        value ^= value << 7; value ^= value >> 9;
+-        value = value.wrapping_mul(0xd1342543de82ef95);
+-    }
+-    std::hint::black_box(value);
+-}
+-fn calibrate() -> f64 {
+-    cpu_burn(200_000);
+-    let start = thread_cpu_ns(); cpu_burn(3_000_000);
+-    let duration = thread_cpu_ns().saturating_sub(start).max(1);
+-    3_000_000.0 / duration as f64 // iterations / CPU nanosecond
+-}
+-fn spin_until(when: u64) {
+-    let now = mono_ns();
+-    if when > now { thread::sleep(Duration::from_nanos(when - now)); }
+-}
+-fn worker(stage: usize, queues: Vec<Arc<Queue>>, tel: Arc<Telemetry>, c: Config, iters_per_ns: f64) -> io::Result<()> {
+-    let run = || -> io::Result<()> {
+-        if !c.worker_cpus.is_empty() { pin_current_thread(&c.worker_cpus)?; }
+-        let _enrollment = if c.sched_ext { Some(ExtRegistration::enter(stage)?) } else { None };
+-        while let Some(job) = queues[stage].pop() {
+-            let operations_ns = job.cpu_ms[stage] as f64 * 1_000_000.0;
+-            let iterations = (operations_ns * iters_per_ns).round().clamp(1.0, 500_000_000.0) as u64;
+-            let start_cpu = thread_cpu_ns();
+-            cpu_burn(iterations);
+-            let cpu_elapsed = thread_cpu_ns() - start_cpu;
+-            let sample_time = mono_ns();
+-            // Publish measured computation cost before a potentially blocking output write.
+-            tel.change(|s| {
+-                s.count[stage] += 1;
+-                s.compute_cpu_ns[stage] += cpu_elapsed;
+-                s.last_sample_ns[stage] = sample_time;
+-            });
+-            if stage < 2 { queues[stage + 1].push(job, Some(stage))?; }
+-            else {
+-                job.finish_ns.store(mono_ns(), Ordering::Release);
+-                tel.change(|s| { s.held[stage] = 0; s.completed += 1; });
++fn cpu_burn(n: u64) {
++    let mut x = 0x9e3779b97f4a7c15u64;
++    for _ in 0..n {
++        x ^= x << 7;
++        x ^= x >> 9;
++        x = x.wrapping_mul(0xd1342543de82ef95);
++    }
++    std::hint::black_box(x);
++}
++fn worker(
++    stage: usize,
++    p: Arc<Pipeline>,
++    c: Config,
++    mut completions: Option<File>,
++    mut events: File,
++) -> io::Result<()> {
++    let result = (|| {
++        pin_current_thread(&c.worker_cpus)?;
++        let tid = gettid()?;
++        let _registration = if c.sched_ext {
++            Some(Registration::enter(stage)?)
++        } else {
++            None
++        };
++        let identity = thread_observation(std::process::id(), tid)?;
++        {
++            let mut s = p.state.lock().unwrap();
++            s.snapshot.worker_tids[stage] = tid;
++            s.snapshot.worker_start_ticks[stage] = identity.start_ticks;
++        }
++        let mut last_phase = None;
++        while let Some(job) = p.pop(stage) {
++            let began = mono_ns();
++            if last_phase != Some(job.spec.phase) {
++                writeln!(events, "{stage},{},{},{began}", job.spec.id, job.spec.phase)?;
++                last_phase = Some(job.spec.phase);
++            }
++            let cpu = thread_cpu_ns();
++            cpu_burn(job.spec.iterations[stage]);
++            let elapsed = thread_cpu_ns() - cpu;
++            let now = mono_ns();
++            {
++                let mut s = p.state.lock().unwrap();
++                s.snapshot.count[stage] += 1;
++                s.snapshot.compute_cpu_ns[stage] += elapsed;
++                s.snapshot.last_sample_ns[stage] = now;
+             }
++            if stage < 2 {
++                p.push(stage + 1, job, Some(stage))?;
++            } else {
++                {
++                    p.state.lock().unwrap().snapshot.worker_state[stage] = 5;
++                }
++                job.finished.store(now, Ordering::Release);
++                // One userspace write_all per row. Preserve and classify a partial tail
++                // if interrupted; fsync at normal completion is not crash recovery.
++                completions
++                    .as_mut()
++                    .unwrap()
++                    .write_all(format!("{},{}\n", job.spec.id, now).as_bytes())?;
++                let mut s = p.state.lock().unwrap();
++                s.snapshot.completed += 1;
++                s.snapshot.held[stage] = 0;
++            }
++        }
++        {
++            let mut s = p.state.lock().unwrap();
++            // Serialize the terminal OS sample with observer reads. Sampling
++            // before this lock can overwrite a newer observer CPU counter.
++            let obs = thread_observation(std::process::id(), tid)?;
++            s.snapshot.worker_state[stage] = 4;
++            s.snapshot.worker_cpu_ns[stage] = obs.cpu_ns;
++            s.snapshot.runnable_delay_ns[stage] = obs.runnable_delay_ns;
++            s.snapshot.os_state[stage] = b'X' as u32;
++        }
++        if let Some(f) = completions {
++            f.sync_data()?;
+         }
++        events.sync_data()?;
+         Ok(())
+-    };
+-    let result = run();
+-    if result.is_err() { for q in &queues { q.close(); } }
+-    if stage < 2 { queues[stage + 1].close(); }
++    })();
++    if result.is_err() {
++        for i in 0..3 {
++            p.close(i);
++        }
++    }
++    if stage < 2 {
++        p.close(stage + 1);
++    }
+     result
+ }
+-fn save(jobs: &[Arc<Job>], path: &PathBuf) -> io::Result<()> {
+-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) { fs::create_dir_all(dir)?; }
+-    let mut f = File::create(path)?;
+-    writeln!(f, "id,phase,intended_ns,finished_ns,latency_ms,cost_a_ms,cost_b_ms,cost_c_ms")?;
+-    let mut latencies = Vec::with_capacity(jobs.len());
+-    let mut last = 0;
+-    for job in jobs {
+-        let finished = job.finish_ns.load(Ordering::Acquire);
+-        if finished <= job.intended_ns { return Err(io::Error::new(io::ErrorKind::Other, "incomplete request; do not report completed-only latency")); }
+-        let latency_ms = (finished - job.intended_ns) as f64 / 1e6;
+-        latencies.push(latency_ms);
+-        last = last.max(finished);
+-        writeln!(f, "{},{},{},{},{:.5},{},{},{}", job.id, job.phase, job.intended_ns, finished,
+-            latency_ms, job.cpu_ms[0], job.cpu_ms[1], job.cpu_ms[2])?;
+-    }
+-    latencies.sort_by(f64::total_cmp);
+-    let p = |q: f64| latencies[((latencies.len() - 1) as f64 * q) as usize];
+-    let mean = latencies.iter().sum::<f64>() / latencies.len() as f64;
+-    let runtime_s = (last - jobs[0].intended_ns) as f64 / 1e9;
+-    println!("completed={} avg_ms={:.3} p95_ms={:.3} p99_ms={:.3} jobs_per_s={:.1}",
+-        jobs.len(), mean, p(0.95), p(0.99), jobs.len() as f64 / runtime_s);
+-    println!("full-run unfinished-job area = {:.2} job*ms (sum of latencies); csv={}",
+-        latencies.iter().sum::<f64>(), path.display());
++fn output(path: PathBuf, header: &str) -> io::Result<File> {
++    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
++        fs::create_dir_all(parent)?;
++    }
++    let mut f = File::create_new(path)?;
++    writeln!(f, "{header}")?;
++    Ok(f)
++}
++fn observe(
++    p: Arc<Pipeline>,
++    map: Arc<TelemetryMap>,
++    stop: Arc<AtomicBool>,
++    c: Config,
++    mut log: File,
++) -> io::Result<()> {
++    pin_current_thread(&[c.generator_cpu])?;
++    let started = mono_ns();
++    let start_cpu = thread_cpu_ns();
++    let mut samples = 0u64;
++    let mut runtime_policy = [-1; 3];
++    let mut actual_cpu = [-1; 3];
++    loop {
++        let terminal = stop.load(Ordering::Acquire);
++        // Fault injection leaves this timer running but never refreshes observations.
++        let frozen = c
++            .freeze_after_ms
++            .is_some_and(|ms| mono_ns() - started >= ms * 1_000_000);
++        if !frozen {
++            let sample_start = mono_ns();
++            if let Ok(mut state) = p.state.try_lock() {
++                let mut healthy = true;
++                for i in 0..3 {
++                    if state.snapshot.worker_state[i] == 4 {
++                        continue;
++                    }
++                    let tid = state.snapshot.worker_tids[i];
++                    match thread_observation(std::process::id(), tid) {
++                        Ok(o)
++                            if tid != 0
++                                && o.start_ticks == state.snapshot.worker_start_ticks[i] =>
++                        {
++                            state.snapshot.worker_cpu_ns[i] = o.cpu_ns;
++                            state.snapshot.runnable_delay_ns[i] = o.runnable_delay_ns;
++                            state.snapshot.os_state[i] = o.state as u32;
++                            runtime_policy[i] = o.policy;
++                            actual_cpu[i] = o.cpu;
++                            if !matches!(o.state, b'R' | b'S' | b'D') {
++                                healthy = false;
++                            }
++                        }
++                        _ => healthy = false,
++                    }
++                }
++                let now = mono_ns();
++                let observation_duration_ns = now - sample_start;
++                healthy &= observation_duration_ns <= c.observer_ms * 1_000_000;
++                state.snapshot.observed_mono_ns = sample_start;
++                state.snapshot.healthy = healthy;
++                let snap = state.snapshot;
++                map.publish(&snap);
++                samples += 1;
++                // The single state lock protects queues, counters, and state transitions.
++                drop(state);
++                for i in 0..3 {
++                    writeln!(
++                        log,
++                        "{sample_start},{},{},{},{i},{},{},{},{},{},{},{},{},{},{},{},{observation_duration_ns},{},{},{}",
++                        snap.run_id,
++                        u32::from(healthy),
++                        u32::from(snap.done),
++                        snap.queued[i],
++                        snap.held[i],
++                        snap.worker_state[i],
++                        snap.os_state[i],
++                        snap.worker_tids[i],
++                        snap.worker_cpu_ns[i],
++                        snap.runnable_delay_ns[i],
++                        snap.count[i],
++                        snap.compute_cpu_ns[i],
++                        snap.stage_phase[i],
++                        snap.last_sample_ns[i],
++                        runtime_policy[i],
++                        actual_cpu[i],
++                        snap.worker_start_ticks[i]
++                    )?;
++                }
++            }
++        }
++        if terminal {
++            break;
++        }
++        thread::sleep(Duration::from_millis(c.observer_ms));
++    }
++    log.sync_data()?;
++    eprintln!(
++        "observer_cpu_ns={} observer_wall_ns={} observer_samples={samples}",
++        thread_cpu_ns() - start_cpu,
++        mono_ns() - started
++    );
+     Ok(())
+ }
++struct OwnedTelemetry {
++    map: Arc<TelemetryMap>,
++    path: PathBuf,
++}
++impl Drop for OwnedTelemetry {
++    fn drop(&mut self) {
++        if self.map.is_current(&self.path).unwrap_or(false) {
++            if let Err(e) = fs::remove_file(&self.path) {
++                eprintln!("telemetry cleanup: {e}");
++            }
++        }
++    }
++}
+ fn run() -> io::Result<()> {
+     let c = config()?;
+-    if c.capacity > u32::MAX as usize { return Err(invalid("capacity exceeds u32")); }
+-    let iters_per_ns = calibrate();
+-    eprintln!("[bpos-benchmark] calibration {:.4} iterations/CPU-ns", iters_per_ns);
+-    let map = TelemetryMap::create(&c.telemetry, c.capacity as u32)?;
+-    let tel = Arc::new(Telemetry::new(map, c.capacity));
+-    let queues: Vec<Arc<Queue>> = (0..3).map(|i| Arc::new(Queue::new(i, c.capacity, Arc::clone(&tel)))).collect();
+-    let mut threads = Vec::new();
+-    for stage in 0..3 {
+-        let q = queues.clone(); let t = Arc::clone(&tel); let conf = c.clone();
+-        threads.push(thread::spawn(move || worker(stage, q, t, conf, iters_per_ns)));
+-    }
+-    if let Some(cpu) = c.generator_cpu { pin_current_thread(&[cpu])?; }
+-    let costs = [[2,3,4], [4,2,3], [3,4,2]];
+-    let start_ns = mono_ns() + c.delay_ms * 1_000_000;
+-    let jobs: Vec<Arc<Job>> = (0..c.jobs).map(|id| {
+-        let phase = id / c.phase_jobs;
+-        Arc::new(Job { id, phase, intended_ns: start_ns + (id as f64 * 1e9 / c.rate) as u64,
+-            cpu_ms: costs[phase % 3], finish_ns: AtomicU64::new(0) })
+-    }).collect();
+-    let mut producer_result = Ok(());
+-    for job in &jobs {
+-        spin_until(job.intended_ns);
+-        tel.change(|s| s.offered += 1);
+-        if let Err(e) = queues[0].push(Arc::clone(job), None) { producer_result = Err(e); break; }
+-    }
+-    queues[0].close();
+-    let mut worker_error = None;
+-    for handle in threads {
+-        match handle.join() {
+-            Ok(Ok(())) => {},
+-            Ok(Err(e)) => { eprintln!("[bpos-benchmark] worker error: {e}"); worker_error = Some(e); },
+-            Err(_) => { worker_error = Some(io::Error::new(io::ErrorKind::Other, "worker panicked")); },
+-        }
+-    }
+-    tel.change(|s| s.done = true);
+-    let result = producer_result.and_then(|_| worker_error.map_or(Ok(()), Err)).and_then(|_| save(&jobs, &c.csv));
+-    // Allow the controller to read the terminal snapshot; it can keep a mapped fd after unlink.
+-    thread::sleep(Duration::from_millis(100));
+-    let _ = fs::remove_file(&c.telemetry);
+-    result
++    pin_current_thread(&[c.generator_cpu])?;
++    let specs = if let Some(path) = &c.manifest {
++        parse_manifest(&fs::read_to_string(path)?)?
++    } else {
++        eprintln!("synthetic fixed operations; no per-invocation calibration");
++        (0..c.jobs)
++            .map(|id| Request {
++                id,
++                phase: (id / c.phase_jobs) as u64,
++                offset: (id as f64 * 1e9 / c.rate) as u64,
++                iterations: [[2, 3, 4], [4, 2, 3], [3, 4, 2]][(id / c.phase_jobs) % 3]
++                    .map(|v| v * c.ops_per_ms),
++            })
++            .collect()
++    };
++    let start = mono_ns() + c.delay_ms * 1_000_000;
++    let jobs: Vec<_> = specs
++        .into_iter()
++        .map(|spec| {
++            Arc::new(Job {
++                intended: start + spec.offset,
++                spec,
++                finished: AtomicU64::new(0),
++            })
++        })
++        .collect();
++    let mut arrivals = output(
++        c.csv.with_extension("arrivals.csv"),
++        "id,phase,intended_ns,iterations_a,iterations_b,iterations_c",
++    )?;
++    for j in &jobs {
++        writeln!(
++            arrivals,
++            "{},{},{},{},{},{}",
++            j.spec.id,
++            j.spec.phase,
++            j.intended,
++            j.spec.iterations[0],
++            j.spec.iterations[1],
++            j.spec.iterations[2]
++        )?;
++    }
++    arrivals.sync_data()?;
++    let completions = output(c.csv.with_extension("completions.csv"), "id,finished_ns")?;
++    completions.sync_data()?;
++    let obslog=output(c.csv.with_extension("observations.csv"),"time_ns,run_id,healthy,done,stage,queued,held,worker_state,os_state,tid,cpu_ns,runnable_delay_ns,count,compute_cpu_ns,phase,last_sample_ns,observation_duration_ns,runtime_policy,actual_cpu,start_ticks")?;
++    let mut final_csv = output(
++        c.csv.clone(),
++        "id,phase,intended_ns,finished_ns,latency_ms,iterations_a,iterations_b,iterations_c",
++    )?;
++    let mut event_files = Vec::new();
++    for i in 0..3 {
++        event_files.push(output(
++            c.csv.with_extension(format!("stage-{i}.csv")),
++            "stage,id,phase,observed_ns",
++        )?);
++    }
++    let map = Arc::new(TelemetryMap::create(&c.telemetry, c.capacity as u32)?);
++    let _owned = OwnedTelemetry {
++        map: map.clone(),
++        path: c.telemetry.clone(),
++    };
++    let snap = Snapshot {
++        capacity: c.capacity as u32,
++        run_id: mono_ns(),
++        source_pid: std::process::id(),
++        source_start_ticks: process_identity(std::process::id())?.0,
++        ..Snapshot::default()
++    };
++    map.publish(&snap);
++    let p = Arc::new(Pipeline {
++        state: Mutex::new(State {
++            queues: std::array::from_fn(|_| VecDeque::new()),
++            closed: [false; 3],
++            snapshot: snap,
++        }),
++        changed: Condvar::new(),
++        cap: c.capacity,
++    });
++    let mut workers = Vec::new();
++    let mut completion_file = Some(completions);
++    for (i, events) in event_files.into_iter().enumerate() {
++        let (p, c) = (p.clone(), c.clone());
++        let f = if i == 2 { completion_file.take() } else { None };
++        workers.push(thread::spawn(move || worker(i, p, c, f, events)));
++    }
++    let stop = Arc::new(AtomicBool::new(false));
++    let (op, om, os, oc) = (p.clone(), map.clone(), stop.clone(), c.clone());
++    let observer = thread::spawn(move || observe(op, om, os, oc, obslog));
++    let mut failed = None;
++    for j in &jobs {
++        let now = mono_ns();
++        if j.intended > now {
++            thread::sleep(Duration::from_nanos(j.intended - now));
++        }
++        {
++            p.state.lock().unwrap().snapshot.offered += 1;
++        }
++        if let Err(e) = p.push(0, j.clone(), None) {
++            failed = Some(e);
++            break;
++        }
++    }
++    p.close(0);
++    for h in workers {
++        match h.join() {
++            Ok(Ok(())) => {}
++            Ok(Err(e)) => failed = Some(e),
++            Err(_) => failed = Some(io::Error::other("worker panicked")),
++        }
++    }
++    {
++        p.state.lock().unwrap().snapshot.done = failed.is_none();
++    }
++    // Keep fresh terminal observations available until the controller has reset
++    // its backend and flushed its receipt, with a finite standalone/fault limit.
++    let ack_deadline = mono_ns() + 1_000_000_000;
++    while failed.is_none() && !map.terminal_acknowledged(snap.run_id) && mono_ns() < ack_deadline {
++        thread::sleep(Duration::from_millis(5));
++    }
++    if c.require_controller && failed.is_none() && !map.terminal_acknowledged(snap.run_id) {
++        failed = Some(io::Error::other(
++            "terminal controller acknowledgement timed out",
++        ));
++    }
++    stop.store(true, Ordering::Release);
++    if let Err(e) = observer
++        .join()
++        .map_err(|_| io::Error::other("observer panicked"))?
++    {
++        failed = Some(e);
++    }
++    for j in &jobs {
++        let d = j.finished.load(Ordering::Acquire);
++        writeln!(
++            final_csv,
++            "{},{},{},{},{},{},{},{}",
++            j.spec.id,
++            j.spec.phase,
++            j.intended,
++            d,
++            if d >= j.intended {
++                (d - j.intended) as f64 / 1e6
++            } else {
++                f64::NAN
++            },
++            j.spec.iterations[0],
++            j.spec.iterations[1],
++            j.spec.iterations[2]
++        )?;
++    }
++    final_csv.sync_data()?;
++    eprintln!(
++        "completed={}/{} run_id={} start_ns={start}",
++        p.state.lock().unwrap().snapshot.completed,
++        jobs.len(),
++        snap.run_id
++    );
++    if let Some(e) = failed {
++        return Err(e);
++    }
++    Ok(())
++}
++fn main() {
++    if let Err(e) = run() {
++        eprintln!("bpos-benchmark: {e}");
++        std::process::exit(1);
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn manifest_rejects_missing_ids_and_changed_work() {
++        let header = "id,phase,offset_ns,iterations_a,iterations_b,iterations_c\n";
++        assert!(parse_manifest(&format!("{header}0,0,0,2,3,4\n1,1,10,4,2,3\n")).is_ok());
++        for body in [
++            "1,0,0,2,3,4\n",
++            "0,0,0,2,3,4\n1,1,10,4,2,4\n",
++            "0,0,0,2,3,4\n1,1,0,4,2,3\n",
++        ] {
++            assert!(parse_manifest(&format!("{header}{body}")).is_err());
++        }
++    }
+ }
+-fn main() { if let Err(e) = run() { eprintln!("bpos-benchmark: {e}"); std::process::exit(1); } }
+diff --git a/crates/bpos-controller/src/main.rs b/crates/bpos-controller/src/main.rs
+index adb1a28..2ea2df2 100644
+--- a/crates/bpos-controller/src/main.rs
++++ b/crates/bpos-controller/src/main.rs
+@@ -1,110 +1,808 @@
+-//! Rust feedback controller. Observes `/dev/shm` telemetry; optionally writes
+-//! one BPF weight-vector map value per tick. Dry-run requires no root/BPF.
+-use bpos_ipc::{mono_ns, process_cpu_ns, BpfMapFile, TelemetryMap, WeightVector, TELEMETRY_PATH, WEIGHTS_PATH};
+-use bpos_policy::{Mode, Policy};
++//! Feedback controller with independent observation-health and backend checks.
++//! Publication freshness is not observation freshness. Missing/unhealthy input
++//! produces an immediate equal output on the normal bounded cadence.
++use bpos_ipc::{
++    mono_ns, pin_current_thread, process_cpu_ns, process_identity, Snapshot, TelemetryMap,
++    WeightPublisher, WeightVector, TELEMETRY_PATH, WEIGHTS_PATH,
++};
++use bpos_policy::{validate_static_weights, Mode, Policy};
++use std::ffi::c_int;
+ use std::fs::{self, File};
+ use std::io::{self, Write};
+-use std::path::PathBuf;
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::thread;
+ use std::time::{Duration, Instant};
+ 
++static STOP: AtomicBool = AtomicBool::new(false);
++extern "C" fn stop_handler(_: c_int) {
++    STOP.store(true, Ordering::Relaxed);
++}
++unsafe extern "C" {
++    fn signal(signum: c_int, handler: extern "C" fn(c_int)) -> usize;
++    fn getpriority(which: c_int, who: u32) -> c_int;
++    fn setpriority(which: c_int, who: u32, priority: c_int) -> c_int;
++    fn __errno_location() -> *mut c_int;
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum BackendKind {
++    Dry,
++    Bpos,
++    Nice,
++}
++impl BackendKind {
++    fn parse(value: &str) -> io::Result<Self> {
++        match value {
++            "dry" => Ok(Self::Dry),
++            "bpos" => Ok(Self::Bpos),
++            "nice" => Ok(Self::Nice),
++            _ => Err(invalid("--backend must be dry, bpos, or nice")),
++        }
++    }
++    fn label(self) -> &'static str {
++        match self {
++            Self::Dry => "dry",
++            Self::Bpos => "bpos",
++            Self::Nice => "nice",
++        }
++    }
++}
+ struct Config {
+-    telemetry: PathBuf, output: PathBuf, mode: Mode,
+-    interval_ms: u64, frozen: [f64;3], publish: bool, max_seconds: u64,
++    telemetry: PathBuf,
++    output: PathBuf,
++    mode: Mode,
++    interval_ms: u64,
++    frozen: [f64; 3],
++    static_weights: [u32; 3],
++    backend: BackendKind,
++    max_seconds: u64,
++    control_cpu: Option<usize>,
++    observation_ttl_ms: u64,
++}
++fn invalid(e: impl std::fmt::Display) -> io::Error {
++    io::Error::new(io::ErrorKind::InvalidInput, e.to_string())
+ }
+-fn invalid<E: std::fmt::Display>(e: E) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, e.to_string()) }
+ fn config() -> io::Result<Config> {
+-    let mut c = Config { telemetry: TELEMETRY_PATH.into(), output: "results/weights.csv".into(),
+-        mode: Mode::Full, interval_ms: 20, frozen: [1.0,1.0,1.5], publish: false, max_seconds: 60 };
+-    let mut it = std::env::args().skip(1);
+-    while let Some(arg) = it.next() {
+-        if arg == "--publish" { c.publish = true; continue; }
++    let mut c = Config {
++        telemetry: TELEMETRY_PATH.into(),
++        output: "results/weights.csv".into(),
++        mode: Mode::Full,
++        interval_ms: 20,
++        frozen: [1.0, 1.0, 1.5],
++        static_weights: [1000; 3],
++        backend: BackendKind::Dry,
++        max_seconds: 60,
++        control_cpu: None,
++        observation_ttl_ms: 250,
++    };
++    let mut args = std::env::args().skip(1);
++    let mut backend_seen = None;
++    while let Some(arg) = args.next() {
+         if arg == "--help" {
+-            println!("Usage: bpos-controller [--telemetry /dev/shm/NAME] [--mode equal|cost|frozen|full] [--frozen 1,1,1.5] [--interval-ms 20] [--publish] [--max-seconds 60] [--csv results/weights.csv]");
++            println!("Usage: bpos-controller [--telemetry FILE] [--mode equal|static|cost|frozen|full] [--static 1000,1000,1000] [--frozen 1,1,1.5] [--backend dry|bpos|nice] [--publish (legacy bpos)] [--control-cpu N] [--observation-ttl-ms 250] [--interval-ms 20] [--max-seconds 60] [--csv FILE]");
+             std::process::exit(0);
+         }
+-        let v = it.next().ok_or_else(|| invalid(format!("missing value after {arg}")))?;
++        if arg == "--publish" {
++            if backend_seen.is_some_and(|b| b != BackendKind::Bpos) {
++                return Err(invalid("conflicting backend arguments"));
++            }
++            backend_seen = Some(BackendKind::Bpos);
++            c.backend = BackendKind::Bpos;
++            continue;
++        }
++        let value = args
++            .next()
++            .ok_or_else(|| invalid(format!("missing value after {arg}")))?;
+         match arg.as_str() {
+-            "--telemetry" => c.telemetry = v.into(),
+-            "--csv" => c.output = v.into(),
+-            "--mode" => c.mode = Mode::parse(&v).map_err(invalid)?,
+-            "--interval-ms" => c.interval_ms = v.parse().map_err(invalid)?,
+-            "--max-seconds" => c.max_seconds = v.parse().map_err(invalid)?,
++            "--telemetry" => c.telemetry = value.into(),
++            "--csv" => c.output = value.into(),
++            "--mode" => c.mode = Mode::parse(&value).map_err(invalid)?,
++            "--interval-ms" => c.interval_ms = value.parse().map_err(invalid)?,
++            "--max-seconds" => c.max_seconds = value.parse().map_err(invalid)?,
++            "--observation-ttl-ms" => c.observation_ttl_ms = value.parse().map_err(invalid)?,
++            "--control-cpu" => c.control_cpu = Some(value.parse().map_err(invalid)?),
++            "--backend" => {
++                let kind = BackendKind::parse(&value)?;
++                if backend_seen.is_some_and(|b| b != kind) {
++                    return Err(invalid("conflicting backend arguments"));
++                }
++                c.backend = kind;
++                backend_seen = Some(kind);
++            }
++            "--static" => {
++                let values = value
++                    .split(',')
++                    .map(|v| v.parse::<u32>().map_err(invalid))
++                    .collect::<io::Result<Vec<_>>>()?;
++                c.static_weights = values
++                    .try_into()
++                    .map_err(|_| invalid("--static needs three integer weights"))?;
++                validate_static_weights(c.static_weights).map_err(invalid)?;
++            }
+             "--frozen" => {
+-                let numbers: Vec<f64> = v.split(',').map(|p| p.parse::<f64>().map_err(invalid)).collect::<Result<_,_>>()?;
+-                if numbers.len() != 3 || numbers.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+-                    return Err(invalid("--frozen must contain three positive numbers"));
++                let values = value
++                    .split(',')
++                    .map(|v| v.parse::<f64>().map_err(invalid))
++                    .collect::<io::Result<Vec<_>>>()?;
++                if values.len() != 3
++                    || values
++                        .iter()
++                        .any(|v| !v.is_finite() || !(0.5..=2.0).contains(v))
++                {
++                    return Err(invalid(
++                        "--frozen needs three finite multipliers in 0.5..=2",
++                    ));
+                 }
+-                c.frozen.copy_from_slice(&numbers);
++                c.frozen.copy_from_slice(&values);
+             }
+             _ => return Err(invalid(format!("unknown option {arg}"))),
+         }
+     }
+-    if !(1..=10_000).contains(&c.interval_ms) || c.max_seconds == 0 {
+-        return Err(invalid("interval must be 1..10000 ms and max-seconds must be positive"));
++    if !(1..=10_000).contains(&c.interval_ms)
++        || c.max_seconds == 0
++        || !(1..=60_000).contains(&c.observation_ttl_ms)
++    {
++        return Err(invalid(
++            "interval must be 1..10000 ms, observation TTL 1..60000 ms, max-seconds positive",
++        ));
+     }
+     Ok(c)
+ }
+-fn open_telemetry(path: &PathBuf) -> io::Result<TelemetryMap> {
+-    let deadline = Instant::now() + Duration::from_secs(10);
+-    loop {
++
++// Copied from this guest's matching Ubuntu 7.0.0-43.43 kernel source,
++// kernel/sched/core.c:sched_prio_to_weight. Index zero corresponds to nice -20.
++// Desired weight 1000 is anchored to fair-class nice0 weight1024. Each stage
++// selects the nearest table entry in log-weight distance. This preserves the
++// scale near nice0 but only approximates normalized ratios: sched_ext and fair
++// scheduling do not become equivalent by this conversion. Raising priority
++// (including restoring a previously positive nice to0) may require privilege.
++const NICE_WEIGHTS: [u32; 40] = [
++    88761, 71755, 56483, 46273, 36291, 29154, 23254, 18705, 14949, 11916, 9548, 7620, 6100, 4904,
++    3906, 3121, 2501, 1991, 1586, 1277, 1024, 820, 655, 526, 423, 335, 272, 215, 172, 137, 110, 87,
++    70, 56, 45, 36, 29, 23, 18, 15,
++];
++fn weights_to_nice(weights: [u32; 3]) -> [i32; 3] {
++    weights.map(|weight| {
++        let target = (f64::from(weight.max(1)) * 1024.0 / 1000.0).ln();
++        let mut best = 20usize;
++        let mut distance = f64::INFINITY;
++        for (index, actual) in NICE_WEIGHTS.iter().enumerate() {
++            let error = (f64::from(*actual).ln() - target).abs();
++            if error < distance {
++                distance = error;
++                best = index;
++            }
++        }
++        best as i32 - 20
++    })
++}
++fn read_nice(tid: u32) -> io::Result<i32> {
++    // A legitimate nice value can be -1, so errno must distinguish failure.
++    unsafe {
++        *__errno_location() = 0;
++        let value = getpriority(0, tid);
++        let errno = *__errno_location();
++        if errno != 0 {
++            Err(io::Error::from_raw_os_error(errno))
++        } else {
++            Ok(value)
++        }
++    }
++}
++fn write_nice(tid: u32, value: i32) -> io::Result<()> {
++    if unsafe { setpriority(0, tid, value) } != 0 {
++        return Err(io::Error::last_os_error());
++    }
++    Ok(())
++}
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct WorkerIdentity {
++    tid: u32,
++    start_ticks: u64,
++}
++impl WorkerIdentity {
++    fn alive(self) -> io::Result<bool> {
++        match process_identity(self.tid) {
++            Ok((start, state)) => {
++                Ok(start == self.start_ticks && !matches!(state, b'Z' | b'X' | b'x'))
++            }
++            Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(3) => {
++                Ok(false)
++            }
++            Err(e) => Err(e),
++        }
++    }
++}
++#[derive(Default)]
++struct Applied {
++    nice_requested: [Option<i32>; 3],
++    nice_actual: [Option<i32>; 3],
++    published: [Option<u32>; 3],
++}
++struct Backend {
++    kind: BackendKind,
++    map: Option<WeightPublisher>,
++    members: [Option<WorkerIdentity>; 3],
++    finished: bool,
++}
++impl Backend {
++    fn new(kind: BackendKind) -> io::Result<Self> {
++        Ok(Self {
++            kind,
++            map: if kind == BackendKind::Bpos {
++                Some(WeightPublisher::open(WEIGHTS_PATH)?)
++            } else {
++                None
++            },
++            members: [None; 3],
++            finished: false,
++        })
++    }
++    fn reset_workers(&mut self) -> io::Result<()> {
++        let mut first_error = None;
++        for member in &mut self.members {
++            if let Some(worker) = *member {
++                let result = (|| {
++                    if worker.alive()? {
++                        write_nice(worker.tid, 0)?;
++                        if read_nice(worker.tid)? != 0 {
++                            return Err(io::Error::other("nice reset readback mismatch"));
++                        }
++                    }
++                    Ok(())
++                })();
++                match result {
++                    Ok(()) => *member = None,
++                    Err(e) => {
++                        eprintln!(
++                            "[bpos-controller] nice reset tid={} failed: {e}",
++                            worker.tid
++                        );
++                        if first_error.is_none() {
++                            first_error = Some(e);
++                        }
++                    }
++                }
++            }
++        }
++        if let Some(e) = first_error {
++            Err(e)
++        } else {
++            Ok(())
++        }
++    }
++    fn apply(
++        &mut self,
++        weights: [u32; 3],
++        epoch: u32,
++        now: u64,
++        trusted: Option<&Snapshot>,
++    ) -> io::Result<Applied> {
++        let mut result = Applied::default();
++        match self.kind {
++            BackendKind::Dry => {}
++            BackendKind::Bpos => {
++                let map = self.map.as_ref().expect("bpos map initialized");
++                map.publish(WeightVector {
++                    epoch,
++                    stage: weights,
++                    updated_mono_ns: now,
++                })?;
++                let actual = map.read()?;
++                if actual.present != 1
++                    || actual.value.epoch != epoch
++                    || actual.value.stage != weights
++                    || actual.value.updated_mono_ns != now
++                {
++                    return Err(io::Error::other(
++                        "publication readback mismatch; possible competing writer",
++                    ));
++                }
++                result.published = actual.value.stage.map(Some);
++            }
++            BackendKind::Nice => {
++                if let Some(snapshot) = trusted {
++                    let new_members = std::array::from_fn(|i| {
++                        if snapshot.worker_state[i] == 4 {
++                            None
++                        } else {
++                            Some(WorkerIdentity {
++                                tid: snapshot.worker_tids[i],
++                                start_ticks: snapshot.worker_start_ticks[i],
++                            })
++                        }
++                    });
++                    if new_members != self.members {
++                        self.reset_workers()?;
++                        self.members = new_members;
++                    }
++                }
++                let requested = weights_to_nice(weights);
++                for (i, worker) in self.members.iter().enumerate() {
++                    result.nice_requested[i] = Some(requested[i]);
++                    if let Some(worker) = worker {
++                        // Linux setpriority addresses a TID, not a pidfd. Check
++                        // identity immediately before and after; the runner also
++                        // owns worker lifetimes. Never act on a known reused ID.
++                        if !worker.alive()? {
++                            continue;
++                        }
++                        write_nice(worker.tid, requested[i])?;
++                        if !worker.alive()? {
++                            return Err(io::Error::other(
++                                "worker identity changed during nice update",
++                            ));
++                        }
++                        let actual = read_nice(worker.tid)?;
++                        result.nice_actual[i] = Some(actual);
++                        if actual != requested[i] {
++                            return Err(io::Error::other("nice update readback mismatch"));
++                        }
++                    }
++                }
++            }
++        }
++        Ok(result)
++    }
++    fn finish(&mut self, epoch: u32) -> io::Result<()> {
++        if self.kind == BackendKind::Nice {
++            self.reset_workers()?;
++        }
++        if let Some(map) = &self.map {
++            map.withdraw(epoch)?;
++        }
++        self.finished = true;
++        eprintln!(
++            "[bpos-controller] backend={} cleanup=ok epoch={epoch}",
++            self.kind.label()
++        );
++        Ok(())
++    }
++}
++impl Drop for Backend {
++    fn drop(&mut self) {
++        if !self.finished {
++            if self.kind == BackendKind::Nice {
++                if let Err(e) = self.reset_workers() {
++                    eprintln!("[bpos-controller] shutdown restoration FAILED: {e}");
++                }
++            }
++            if let Some(map) = &self.map {
++                if let Err(e) = map.withdraw(0) {
++                    eprintln!("[bpos-controller] withdrawal FAILED: {e}");
++                }
++            }
++        }
++    }
++}
++
++/// Pure snapshot checks. Process/worker identity checks are additional checks.
++fn snapshot_health(snapshot: &Snapshot, now: u64, ttl_ns: u64) -> &'static str {
++    if snapshot.run_id == 0 || snapshot.source_pid == 0 || snapshot.source_start_ticks == 0 {
++        return "uninitialized";
++    }
++    if snapshot.observed_mono_ns == 0 {
++        return "observation_missing";
++    }
++    if snapshot.observed_mono_ns > now {
++        return "observation_future";
++    }
++    if now - snapshot.observed_mono_ns > ttl_ns {
++        return "observation_expired";
++    }
++    if !snapshot.healthy {
++        return "observation_unhealthy";
++    }
++    "healthy"
++}
++fn identity_health(snapshot: &Snapshot) -> &'static str {
++    match process_identity(snapshot.source_pid) {
++        Err(_) => return "source_missing",
++        Ok((start, _)) if start != snapshot.source_start_ticks => return "source_reused",
++        Ok((_, b'T' | b't' | b'Z' | b'X' | b'x')) => return "source_stopped",
++        _ => {}
++    }
++    for i in 0..3 {
++        if snapshot.worker_state[i] == 4 {
++            continue;
++        }
++        if snapshot.worker_tids[i] == 0 || snapshot.worker_start_ticks[i] == 0 {
++            return "worker_unregistered";
++        }
++        if !PathBuf::from(format!(
++            "/proc/{}/task/{}",
++            snapshot.source_pid, snapshot.worker_tids[i]
++        ))
++        .exists()
++        {
++            return "worker_wrong_process";
++        }
++        match process_identity(snapshot.worker_tids[i]) {
++            Err(_) => return "worker_missing",
++            Ok((start, _)) if start != snapshot.worker_start_ticks[i] => return "worker_reused",
++            Ok((_, b'T' | b't' | b'Z' | b'X' | b'x')) => return "worker_stopped",
++            _ => {}
++        }
++    }
++    "healthy"
++}
++struct Tracking {
++    identity: Option<(u64, u32, u64)>,
++    baseline_count: [u64; 3],
++    baseline_cpu: [u64; 3],
++    last_count: [u64; 3],
++    last_cpu: [u64; 3],
++    last_observed: u64,
++    policy: Policy,
++}
++impl Tracking {
++    fn new(c: &Config) -> Self {
++        let mut policy = Policy::new(c.mode);
++        policy.frozen = c.frozen;
++        policy.static_weights = c.static_weights;
++        Self {
++            identity: None,
++            baseline_count: [0; 3],
++            baseline_cpu: [0; 3],
++            last_count: [0; 3],
++            last_cpu: [0; 3],
++            last_observed: 0,
++            policy,
++        }
++    }
++    fn output(&mut self, s: &Snapshot, now: u64, c: &Config) -> ([u32; 3], &'static str) {
++        let identity = (s.run_id, s.source_pid, s.source_start_ticks);
++        let regressed = (0..3)
++            .any(|i| s.count[i] < self.last_count[i] || s.compute_cpu_ns[i] < self.last_cpu[i])
++            || s.observed_mono_ns < self.last_observed;
++        if self.identity != Some(identity) || regressed {
++            let reason = if self.identity == Some(identity) {
++                "counter_reset"
++            } else {
++                "generation_reset"
++            };
++            *self = Self::new(c);
++            self.identity = Some(identity);
++            self.baseline_count = s.count;
++            self.baseline_cpu = s.compute_cpu_ns;
++            self.last_count = s.count;
++            self.last_cpu = s.compute_cpu_ns;
++            self.last_observed = s.observed_mono_ns;
++            return ([1000; 3], reason);
++        }
++        self.last_count = s.count;
++        self.last_cpu = s.compute_cpu_ns;
++        self.last_observed = s.observed_mono_ns;
++        let mut relative = *s;
++        for i in 0..3 {
++            relative.count[i] -= self.baseline_count[i];
++            relative.compute_cpu_ns[i] -= self.baseline_cpu[i];
++        }
++        let fresh = relative.count.iter().all(|v| *v > 0);
++        if !fresh {
++            return ([1000; 3], "cold_start");
++        }
++        (self.policy.tick(&relative, now), "healthy")
++    }
++}
++fn optional<T: std::fmt::Display>(value: Option<T>) -> String {
++    value.map(|v| v.to_string()).unwrap_or_default()
++}
++fn open_current(
++    telemetry: &mut Option<TelemetryMap>,
++    path: &Path,
++) -> (&'static str, Option<Snapshot>) {
++    if let Some(map) = telemetry.as_ref() {
++        if !map.is_current(path).unwrap_or(false) {
++            *telemetry = None;
++        }
++    }
++    if telemetry.is_none() {
+         match TelemetryMap::open(path) {
+-            Ok(m) => return Ok(m),
+-            Err(e) if Instant::now() < deadline && matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => {
+-                thread::sleep(Duration::from_millis(50));
++            Ok(map) => *telemetry = Some(map),
++            Err(e) => {
++                return (
++                    match e.kind() {
++                        io::ErrorKind::NotFound => "mapping_missing",
++                        io::ErrorKind::InvalidData => "mapping_invalid",
++                        _ => "mapping_error",
++                    },
++                    None,
++                )
+             }
+-            Err(e) => return Err(e),
+         }
+     }
++    let map = telemetry.as_ref().expect("mapping opened");
++    match map.snapshot() {
++        Ok(s) => {
++            // Recheck after reading to reject a snapshot from an inode replaced
++            // concurrently with this tick. Next tick opens the new generation.
++            if map.is_current(path).unwrap_or(false) {
++                ("healthy", Some(s))
++            } else {
++                *telemetry = None;
++                ("mapping_changed", None)
++            }
++        }
++        Err(e) => (
++            if e.kind() == io::ErrorKind::WouldBlock {
++                "snapshot_busy"
++            } else {
++                "snapshot_error"
++            },
++            None,
++        ),
++    }
+ }
+ fn run() -> io::Result<()> {
+     let c = config()?;
+-    let telemetry = open_telemetry(&c.telemetry)?;
+-    let map = if c.publish { Some(BpfMapFile::from_pinned(WEIGHTS_PATH)?) } else { None };
+-    let mut policy = Policy::new(c.mode);
+-    policy.frozen = c.frozen;
+-    if let Some(parent) = c.output.parent().filter(|d| !d.as_os_str().is_empty()) { fs::create_dir_all(parent)?; }
+-    let mut csv = File::create(&c.output)?;
+-    writeln!(csv,"time_ns,epoch,weight_a,weight_b,weight_c,queued_a,queued_b,queued_c,held_a,held_b,held_c,completed,sample_age_a_ms,sample_age_b_ms,sample_age_c_ms,map_update_us")?;
+-    eprintln!("[bpos-controller] mode={:?} interval={}ms map_publish={} ", c.mode, c.interval_ms, c.publish);
++    if let Some(cpu) = c.control_cpu {
++        pin_current_thread(&[cpu])?;
++    }
++    for sig in [2, 15] {
++        if unsafe { signal(sig, stop_handler) } == usize::MAX {
++            return Err(io::Error::last_os_error());
++        }
++    }
++    if let Some(parent) = c.output.parent().filter(|p| !p.as_os_str().is_empty()) {
++        fs::create_dir_all(parent)?;
++    }
++    let mut csv = File::create_new(&c.output)?;
++    writeln!(csv,"time_ns,epoch,backend,run_id,source_pid,health,observed_mono_ns,observation_age_ms,weight_a,weight_b,weight_c,queued_a,queued_b,queued_c,held_a,held_b,held_c,completed,sample_age_a_ms,sample_age_b_ms,sample_age_c_ms,update_begin_ns,update_end_ns,backend_update_us,map_update_us,backend_ok,published_a,published_b,published_c,requested_nice_a,requested_nice_b,requested_nice_c,actual_nice_a,actual_nice_b,actual_nice_c,controller_cpu_ns")?;
++    let mut backend = Backend::new(c.backend)?;
++    let mut telemetry = None;
++    let mut tracking = Tracking::new(&c);
+     let start = Instant::now();
+     let start_cpu = process_cpu_ns();
+     let mut next = Instant::now();
+-    let mut epoch: u32 = 0;
+-    let mut update_total_us = 0.0;
+-    while start.elapsed() < Duration::from_secs(c.max_seconds) {
+-        let snap = match telemetry.snapshot() {
+-            Ok(s) => s,
+-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => { thread::yield_now(); continue; },
+-            Err(e) => return Err(e),
+-        };
++    let mut epoch = 0u32;
++    let mut update_total_ns = 0u64;
++    let mut terminal_run_id = None;
++    eprintln!("[bpos-controller] mode={:?} backend={} interval_ms={} observation_ttl_ms={} static={:?} frozen={:?}",c.mode,c.backend.label(),c.interval_ms,c.observation_ttl_ms,c.static_weights,c.frozen);
++    while start.elapsed() < Duration::from_secs(c.max_seconds) && !STOP.load(Ordering::Relaxed) {
++        let (mut health, snapshot) = open_current(&mut telemetry, &c.telemetry);
+         let now = mono_ns();
+-        let weights = policy.tick(&snap, now);
+-        epoch = epoch.wrapping_add(1);
+-        let mut update_us = 0.0;
+-        if let Some(fd) = &map {
+-            let vector = WeightVector { epoch, stage: weights, updated_mono_ns: now };
+-            let begin = mono_ns();
+-            fd.update(&0u32, &vector)?;
+-            update_us = (mono_ns() - begin) as f64 / 1000.0;
+-            update_total_us += update_us;
+-        }
+-        let ages = snap.last_sample_ns.map(|sample| if sample > 0 && now >= sample { (now - sample) as f64 / 1e6 } else { f64::NAN });
+-        writeln!(csv,"{now},{epoch},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{:.3},{update_us:.3}",
+-            weights[0],weights[1],weights[2], snap.queued[0],snap.queued[1],snap.queued[2],
+-            snap.held[0],snap.held[1],snap.held[2],snap.completed,ages[0],ages[1],ages[2])?;
+-        if epoch % 20 == 1 {
+-            eprintln!("[bpos-controller] epoch={} w={:?} completed={} map_us={:.2}",
+-                epoch, weights, snap.completed, update_us);
+-        }
+-        if snap.done { break; }
++        let mut weights = [1000; 3];
++        let mut trusted = None;
++        let mut terminal = false;
++        if let Some(s) = snapshot.as_ref() {
++            health = snapshot_health(s, now, c.observation_ttl_ms * 1_000_000);
++            if health == "healthy" {
++                health = identity_health(s);
++            }
++            if health == "healthy" {
++                trusted = Some(s);
++                if s.done {
++                    terminal = true;
++                    health = "terminal";
++                } else {
++                    (weights, health) = tracking.output(s, now, &c);
++                }
++            }
++        }
++        epoch = epoch
++            .checked_add(1)
++            .ok_or_else(|| io::Error::other("publication epoch overflow"))?;
++        let update_begin = mono_ns();
++        let applied = backend.apply(weights, epoch, update_begin, trusted);
++        let update_end = mono_ns();
++        let update_ns = update_end - update_begin;
++        update_total_ns += update_ns;
++        let values = applied.as_ref().ok();
++        let empty = Snapshot::default();
++        let s = snapshot.as_ref().unwrap_or(&empty);
++        let age = if s.observed_mono_ns > 0 && s.observed_mono_ns <= now {
++            (now - s.observed_mono_ns) as f64 / 1e6
++        } else {
++            f64::NAN
++        };
++        let ages = s.last_sample_ns.map(|v| {
++            if v > 0 && v <= now {
++                (now - v) as f64 / 1e6
++            } else {
++                f64::NAN
++            }
++        });
++        let published =
++            std::array::from_fn::<_, 3, _>(|i| optional(values.and_then(|v| v.published[i])));
++        let requested =
++            std::array::from_fn::<_, 3, _>(|i| optional(values.and_then(|v| v.nice_requested[i])));
++        let actual =
++            std::array::from_fn::<_, 3, _>(|i| optional(values.and_then(|v| v.nice_actual[i])));
++        let update_us = update_ns as f64 / 1000.0;
++        writeln!(csv,"{now},{epoch},{},{},{},{health},{},{age:.6},{},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{update_begin},{update_end},{update_us:.6},{:.6},{},{},{},{},{},{},{},{},{},{},{}",
++            c.backend.label(),s.run_id,s.source_pid,s.observed_mono_ns,weights[0],weights[1],weights[2],
++            s.queued[0],s.queued[1],s.queued[2],s.held[0],s.held[1],s.held[2],s.completed,ages[0],ages[1],ages[2],
++            if c.backend==BackendKind::Bpos { update_us } else { 0.0 },u32::from(applied.is_ok()),
++            published[0],published[1],published[2],requested[0],requested[1],requested[2],actual[0],actual[1],actual[2],process_cpu_ns()-start_cpu)?;
++        csv.flush()?;
++        applied?;
++        if epoch % 50 == 1 || terminal {
++            eprintln!(
++                "[bpos-controller] epoch={epoch} health={health} weights={weights:?} run_id={}",
++                s.run_id
++            );
++        }
++        if terminal {
++            terminal_run_id = Some(s.run_id);
++            break;
++        }
+         next += Duration::from_millis(c.interval_ms);
+         let current = Instant::now();
+-        if next > current { thread::sleep(next - current); } else { next = current; }
++        if next > current {
++            // Long configured intervals must not postpone signal cleanup.
++            while !STOP.load(Ordering::Relaxed) {
++                let remaining = next.saturating_duration_since(Instant::now());
++                if remaining.is_zero() {
++                    break;
++                }
++                thread::sleep(remaining.min(Duration::from_millis(50)));
++            }
++        } else {
++            next = current;
++        }
+     }
++    backend.finish(epoch.wrapping_add(1))?;
+     csv.flush()?;
+-    eprintln!("[bpos-controller] ticks={} cpu_ms={:.3} total_map_us={:.3} csv={}",
+-        epoch, (process_cpu_ns() - start_cpu) as f64 / 1e6, update_total_us, c.output.display());
++    if let (Some(map), Some(run_id)) = (telemetry.as_ref(), terminal_run_id) {
++        map.acknowledge_terminal(run_id);
++    }
++    eprintln!(
++        "[bpos-controller] ticks={epoch} cpu_ms={:.3} total_update_us={:.3} csv={}",
++        (process_cpu_ns() - start_cpu) as f64 / 1e6,
++        update_total_ns as f64 / 1e3,
++        c.output.display()
++    );
+     Ok(())
+ }
+-fn main() { if let Err(e) = run() { eprintln!("bpos-controller: {e}"); std::process::exit(1); } }
++fn main() {
++    if let Err(e) = run() {
++        eprintln!("bpos-controller: {e}");
++        std::process::exit(1);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn healthy() -> Snapshot {
++        Snapshot {
++            run_id: 1,
++            source_pid: 1,
++            source_start_ticks: 1,
++            healthy: true,
++            observed_mono_ns: 1_000_000_000,
++            ..Snapshot::default()
++        }
++    }
++    fn cfg() -> Config {
++        Config {
++            telemetry: PathBuf::new(),
++            output: PathBuf::new(),
++            mode: Mode::Full,
++            interval_ms: 20,
++            frozen: [1.0, 1.0, 1.5],
++            static_weights: [1500, 750, 750],
++            backend: BackendKind::Dry,
++            max_seconds: 1,
++            control_cpu: None,
++            observation_ttl_ms: 250,
++        }
++    }
++    #[test]
++    fn health_checks_observation_not_computation_age() {
++        let mut s = healthy();
++        s.last_sample_ns = [1; 3];
++        assert_eq!(snapshot_health(&s, 1_250_000_000, 250_000_000), "healthy");
++        assert_eq!(
++            snapshot_health(&s, 1_250_000_001, 250_000_000),
++            "observation_expired"
++        );
++        s.healthy = false;
++        assert_eq!(
++            snapshot_health(&s, 1_100_000_000, 250_000_000),
++            "observation_unhealthy"
++        );
++    }
++    #[test]
++    fn zero_future_and_uninitialized_observations_are_rejected() {
++        let mut s = healthy();
++        s.observed_mono_ns = 0;
++        assert_eq!(
++            snapshot_health(&s, 1_000_000_000, 250_000_000),
++            "observation_missing"
++        );
++        s.observed_mono_ns = 1_000_000_001;
++        assert_eq!(
++            snapshot_health(&s, 1_000_000_000, 250_000_000),
++            "observation_future"
++        );
++        s.run_id = 0;
++        assert_eq!(
++            snapshot_health(&s, 1_000_000_000, 250_000_000),
++            "uninitialized"
++        );
++    }
++    #[test]
++    fn nice_conversion_is_discrete_and_relative() {
++        assert_eq!(weights_to_nice([1000; 3]), [0; 3]);
++        let nice = weights_to_nice([1500, 750, 750]);
++        assert!(nice[0] < nice[1]);
++        assert_eq!(nice[1], nice[2]);
++        let actual = nice.map(|n| f64::from(NICE_WEIGHTS[(n + 20) as usize]));
++        let share = actual[0] / actual.iter().sum::<f64>();
++        assert!((share - 0.5).abs() < 0.05);
++        assert_eq!(
++            weights_to_nice([750, 1500, 750]),
++            [nice[1], nice[0], nice[2]]
++        );
++    }
++    #[test]
++    fn nice_conversion_is_monotonic_over_valid_range() {
++        let mut last = 19;
++        for weight in 150..=2700 {
++            let next = weights_to_nice([weight; 3])[0];
++            assert!(next <= last);
++            last = next;
++        }
++    }
++    #[test]
++    fn restart_requires_new_samples_and_resets_static_output() {
++        let mut c = cfg();
++        c.mode = Mode::Static;
++        let mut track = Tracking::new(&c);
++        let mut s = healthy();
++        s.count = [10; 3];
++        s.compute_cpu_ns = [10_000_000; 3];
++        assert_eq!(
++            track.output(&s, 1_000_000_000, &c),
++            ([1000; 3], "generation_reset")
++        );
++        assert_eq!(
++            track.output(&s, 1_020_000_000, &c),
++            ([1000; 3], "cold_start")
++        );
++        s.count = [11; 3];
++        s.compute_cpu_ns = [11_000_000; 3];
++        s.observed_mono_ns += 20_000_000;
++        assert_eq!(
++            track.output(&s, 1_040_000_000, &c),
++            ([1500, 750, 750], "healthy")
++        );
++        s.run_id = 2;
++        assert_eq!(
++            track.output(&s, 1_060_000_000, &c),
++            ([1000; 3], "generation_reset")
++        );
++    }
++    #[test]
++    fn counter_regression_resets_policy_without_underflow() {
++        let c = cfg();
++        let mut track = Tracking::new(&c);
++        let mut s = healthy();
++        s.count = [10; 3];
++        s.compute_cpu_ns = [10_000; 3];
++        track.output(&s, 1_000_000_000, &c);
++        s.count[1] = 0;
++        assert_eq!(
++            track.output(&s, 1_020_000_000, &c),
++            ([1000; 3], "counter_reset")
++        );
++    }
++    #[test]
++    fn healthy_idle_preserves_cost_estimates() {
++        let c = cfg();
++        let mut track = Tracking::new(&c);
++        let mut s = healthy();
++        track.output(&s, 1_000_000_000, &c);
++        s.count = [1; 3];
++        s.compute_cpu_ns = [2_000_000, 3_000_000, 4_000_000];
++        s.observed_mono_ns += 20_000_000;
++        track.output(&s, 1_020_000_000, &c);
++        let costs = track.policy.costs();
++        s.observed_mono_ns += 20_000_000;
++        track.output(&s, 1_040_000_000, &c);
++        assert_eq!(track.policy.costs(), costs);
++    }
++}
+diff --git a/crates/bpos-ipc/src/lib.rs b/crates/bpos-ipc/src/lib.rs
+index 0b6620c..3bd6b2c 100644
+--- a/crates/bpos-ipc/src/lib.rs
++++ b/crates/bpos-ipc/src/lib.rs
+@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
+ use std::io;
+ use std::mem::size_of;
+ use std::os::fd::{AsRawFd, FromRawFd};
+-use std::os::unix::fs::OpenOptionsExt;
++use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+ use std::path::Path;
+ use std::ptr::NonNull;
+ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+@@ -17,9 +17,10 @@ pub const TELEMETRY_PATH: &str = "/dev/shm/backpressureos_telemetry";
+ pub const WEIGHTS_PATH: &str = "/sys/fs/bpf/bpos_stage_weights";
+ pub const TASKS_PATH: &str = "/sys/fs/bpf/bpos_stage_tids";
+ pub const TELEMETRY_MAGIC: u32 = 0x42504f53;
+-pub const ABI_VERSION: u32 = 1;
++pub const ABI_VERSION: u32 = 3;
+ pub const WEIGHT_SCALE: u32 = 3000;
+ pub const EQUAL_WEIGHT: u32 = 1000;
++pub const PUBLICATION_TTL_NS: u64 = 250_000_000;
+ pub const SCHED_EXT: i32 = 7;
+ 
+ #[repr(C)]
+@@ -30,6 +31,58 @@ pub struct WeightVector {
+     pub updated_mono_ns: u64,
+ }
+ 
++/// Map ABI v2. `lock` mirrors the kernel's BTF bpf_spin_lock and is never
++/// accessed directly by userspace. Every live update/lookup uses BPF_F_LOCK.
++#[repr(C)]
++#[derive(Debug, Clone, Copy, Default)]
++pub struct WeightState {
++    lock: u32,
++    pub present: u32,
++    pub value: WeightVector,
++}
++impl WeightState {
++    pub fn new(value: WeightVector, present: bool) -> Self {
++        Self {
++            lock: 0,
++            present: u32::from(present),
++            value,
++        }
++    }
++}
++
++/// Exact copy of bpos_run_event. All fields are integers; no padding bytes.
++#[repr(C)]
++#[derive(Debug, Clone, Copy, Default)]
++pub struct RunEvent {
++    pub read_begin_ns: u64,
++    pub read_ns: u64,
++    pub start_ns: u64,
++    pub stop_ns: u64,
++    pub slice_ns: u64,
++    pub remaining_slice_ns: u64,
++    pub publication: WeightVector,
++    pub tid: u32,
++    pub stage: u32,
++    pub cpu: u32,
++    pub effective_weight: u32,
++    pub reason: u32,
++    pub custom_enqueue: u32,
++    pub runnable: u32,
++    pub present: u32,
++}
++impl RunEvent {
++    pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
++        if bytes.len() != size_of::<Self>() {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                "run event ABI mismatch",
++            ));
++        }
++        // SAFETY: checked size, no references/enums/padding, all bit patterns valid.
++        Ok(unsafe { bytes.as_ptr().cast::<Self>().read_unaligned() })
++    }
++}
++
+ #[repr(C)]
+ #[derive(Debug, Clone, Copy)]
+ pub struct StageEntry {
+@@ -48,11 +101,26 @@ pub struct Snapshot {
+     pub offered: u64,
+     pub completed: u64,
+     pub done: bool,
++    pub run_id: u64,
++    pub observed_mono_ns: u64,
++    pub source_pid: u32,
++    pub source_start_ticks: u64,
++    pub healthy: bool,
++    pub worker_tids: [u32; STAGES],
++    pub worker_start_ticks: [u64; STAGES],
++    pub worker_state: [u32; STAGES],
++    pub os_state: [u32; STAGES],
++    pub worker_cpu_ns: [u64; STAGES],
++    pub runnable_delay_ns: [u64; STAGES],
++    pub stage_phase: [u64; STAGES],
+ }
+ 
+ /// All fields that can be concurrently accessed are atomic; `seq` additionally
+ /// makes the full snapshot logically consistent. A single writer serializes
+-/// writes using an application-level mutex.
++/// writes using an application-level mutex. All payload and sequence operations
++/// are SeqCst: in their single total order, equal even surrounding sequence reads
++/// exclude an intervening writer (assuming no 64-bit wrap). This deliberately
++/// conservative protocol avoids relying on a second Acquire load as a read barrier.
+ #[repr(C)]
+ struct SharedTelemetry {
+     magic: AtomicU32,
+@@ -67,15 +135,41 @@ struct SharedTelemetry {
+     offered: AtomicU64,
+     completed: AtomicU64,
+     done: AtomicU32,
++    run_id: AtomicU64,
++    observed_mono_ns: AtomicU64,
++    source_pid: AtomicU32,
++    source_start_ticks: AtomicU64,
++    healthy: AtomicU32,
++    worker_tids: [AtomicU32; STAGES],
++    worker_start_ticks: [AtomicU64; STAGES],
++    worker_state: [AtomicU32; STAGES],
++    os_state: [AtomicU32; STAGES],
++    worker_cpu_ns: [AtomicU64; STAGES],
++    runnable_delay_ns: [AtomicU64; STAGES],
++    stage_phase: [AtomicU64; STAGES],
++    // Independent consumer acknowledgement; never part of the producer snapshot.
++    terminal_ack: AtomicU64,
+ }
+ 
+ #[repr(C)]
+-struct Timespec { sec: c_long, nsec: c_long }
++struct Timespec {
++    sec: c_long,
++    nsec: c_long,
++}
+ #[repr(C)]
+-struct SchedParam { priority: c_int }
++struct SchedParam {
++    priority: c_int,
++}
+ 
+ unsafe extern "C" {
+-    fn mmap(addr: *mut c_void, length: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
++    fn mmap(
++        addr: *mut c_void,
++        length: usize,
++        prot: c_int,
++        flags: c_int,
++        fd: c_int,
++        offset: i64,
++    ) -> *mut c_void;
+     fn munmap(addr: *mut c_void, length: usize) -> c_int;
+     fn clock_gettime(id: c_int, ts: *mut Timespec) -> c_int;
+     fn syscall(number: c_long, ...) -> c_long;
+@@ -85,12 +179,20 @@ unsafe extern "C" {
+ 
+ pub fn clock_ns(clock: i32) -> io::Result<u64> {
+     let mut ts = Timespec { sec: 0, nsec: 0 };
+-    if unsafe { clock_gettime(clock, &mut ts) } != 0 { return Err(io::Error::last_os_error()); }
++    if unsafe { clock_gettime(clock, &mut ts) } != 0 {
++        return Err(io::Error::last_os_error());
++    }
+     Ok(ts.sec as u64 * 1_000_000_000 + ts.nsec as u64)
+ }
+-pub fn mono_ns() -> u64 { clock_ns(1).expect("CLOCK_MONOTONIC unavailable") }
+-pub fn thread_cpu_ns() -> u64 { clock_ns(3).expect("CLOCK_THREAD_CPUTIME_ID unavailable") }
+-pub fn process_cpu_ns() -> u64 { clock_ns(2).expect("CLOCK_PROCESS_CPUTIME_ID unavailable") }
++pub fn mono_ns() -> u64 {
++    clock_ns(1).expect("CLOCK_MONOTONIC unavailable")
++}
++pub fn thread_cpu_ns() -> u64 {
++    clock_ns(3).expect("CLOCK_THREAD_CPUTIME_ID unavailable")
++}
++pub fn process_cpu_ns() -> u64 {
++    clock_ns(2).expect("CLOCK_PROCESS_CPUTIME_ID unavailable")
++}
+ 
+ /// File-backed POSIX shared memory. Keep the file alive while any controller
+ /// may be reading it; the benchmark removes its pathname when finished.
+@@ -104,107 +206,285 @@ unsafe impl Send for TelemetryMap {}
+ unsafe impl Sync for TelemetryMap {}
+ 
+ impl TelemetryMap {
++    pub fn acknowledge_terminal(&self, run_id: u64) {
++        self.state().terminal_ack.store(run_id, Ordering::SeqCst);
++    }
++    pub fn terminal_acknowledged(&self, run_id: u64) -> bool {
++        run_id != 0 && self.state().terminal_ack.load(Ordering::SeqCst) == run_id
++    }
+     pub fn create<P: AsRef<Path>>(path: P, capacity: u32) -> io::Result<Self> {
+-        let file = OpenOptions::new().create(true).truncate(true).read(true).write(true)
+-            .mode(0o600).open(path)?;
++        let file = OpenOptions::new()
++            .create_new(true)
++            .read(true)
++            .write(true)
++            .mode(0o600)
++            .open(path)?;
+         file.set_len(size_of::<SharedTelemetry>() as u64)?;
+         let result = Self::map(file)?;
+-        // SAFETY: newly created file mapping has exclusively owned storage.
+-        unsafe { result.ptr.as_ptr().write(std::mem::zeroed::<SharedTelemetry>()); }
++        // New file pages are zero-filled. Never non-atomically overwrite a
++        // mapping that a concurrent opener might already be inspecting.
+         let s = result.state();
+-        s.capacity.store(capacity, Ordering::Relaxed);
+-        s.version.store(ABI_VERSION, Ordering::Relaxed);
+-        s.magic.store(TELEMETRY_MAGIC, Ordering::Release);
++        s.capacity.store(capacity, Ordering::SeqCst);
++        s.version.store(ABI_VERSION, Ordering::SeqCst);
++        s.magic.store(TELEMETRY_MAGIC, Ordering::SeqCst);
+         Ok(result)
+     }
+     pub fn open<P: AsRef<Path>>(path: P) -> io::Result<Self> {
+         let file = OpenOptions::new().read(true).write(true).open(path)?;
+         if file.metadata()?.len() != size_of::<SharedTelemetry>() as u64 {
+-            return Err(io::Error::new(io::ErrorKind::InvalidData, "telemetry size mismatch"));
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                "telemetry size mismatch",
++            ));
+         }
+         let result = Self::map(file)?;
+         let s = result.state();
+-        if s.magic.load(Ordering::Acquire) != TELEMETRY_MAGIC || s.version.load(Ordering::Acquire) != ABI_VERSION {
+-            return Err(io::Error::new(io::ErrorKind::InvalidData, "telemetry ABI mismatch or not initialized"));
++        if s.magic.load(Ordering::SeqCst) != TELEMETRY_MAGIC
++            || s.version.load(Ordering::SeqCst) != ABI_VERSION
++        {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                "telemetry ABI mismatch or not initialized",
++            ));
+         }
+         Ok(result)
+     }
+     fn map(file: File) -> io::Result<Self> {
+-        let addr = unsafe { mmap(std::ptr::null_mut(), size_of::<SharedTelemetry>(), 3, 1, file.as_raw_fd(), 0) };
+-        if addr as isize == -1 { return Err(io::Error::last_os_error()); }
++        let addr = unsafe {
++            mmap(
++                std::ptr::null_mut(),
++                size_of::<SharedTelemetry>(),
++                3,
++                1,
++                file.as_raw_fd(),
++                0,
++            )
++        };
++        if addr as isize == -1 {
++            return Err(io::Error::last_os_error());
++        }
+         let ptr = NonNull::new(addr.cast::<SharedTelemetry>()).expect("mmap returned null");
+         Ok(Self { _file: file, ptr })
+     }
+-    fn state(&self) -> &SharedTelemetry { unsafe { self.ptr.as_ref() } }
++    /// A recreated pathname never makes an old mapped inode current again.
++    pub fn is_current<P: AsRef<Path>>(&self, path: P) -> io::Result<bool> {
++        let a = self._file.metadata()?;
++        let b = std::fs::metadata(path)?;
++        Ok(a.dev() == b.dev() && a.ino() == b.ino())
++    }
++    fn state(&self) -> &SharedTelemetry {
++        unsafe { self.ptr.as_ref() }
++    }
+ 
+     /// Call under the benchmark's telemetry mutex: exactly one writer.
+     pub fn publish(&self, snap: &Snapshot) {
+         let s = self.state();
+-        s.seq.fetch_add(1, Ordering::AcqRel); // odd = write in progress
+-        s.capacity.store(snap.capacity, Ordering::Relaxed);
++        s.seq.fetch_add(1, Ordering::SeqCst); // odd = write in progress
++        s.capacity.store(snap.capacity, Ordering::SeqCst);
++        for i in 0..STAGES {
++            s.queued[i].store(snap.queued[i], Ordering::SeqCst);
++            s.held[i].store(snap.held[i], Ordering::SeqCst);
++            s.count[i].store(snap.count[i], Ordering::SeqCst);
++            s.compute_cpu_ns[i].store(snap.compute_cpu_ns[i], Ordering::SeqCst);
++            s.last_sample_ns[i].store(snap.last_sample_ns[i], Ordering::SeqCst);
++        }
++        s.offered.store(snap.offered, Ordering::SeqCst);
++        s.completed.store(snap.completed, Ordering::SeqCst);
++        s.done.store(snap.done as u32, Ordering::SeqCst);
++        s.run_id.store(snap.run_id, Ordering::SeqCst);
++        s.observed_mono_ns
++            .store(snap.observed_mono_ns, Ordering::SeqCst);
++        s.source_pid.store(snap.source_pid, Ordering::SeqCst);
++        s.source_start_ticks
++            .store(snap.source_start_ticks, Ordering::SeqCst);
++        s.healthy.store(snap.healthy as u32, Ordering::SeqCst);
++        for i in 0..STAGES {
++            s.worker_tids[i].store(snap.worker_tids[i], Ordering::SeqCst);
++        }
++        for i in 0..STAGES {
++            s.worker_start_ticks[i].store(snap.worker_start_ticks[i], Ordering::SeqCst);
++        }
++        for i in 0..STAGES {
++            s.worker_state[i].store(snap.worker_state[i], Ordering::SeqCst);
++        }
++        for i in 0..STAGES {
++            s.os_state[i].store(snap.os_state[i], Ordering::SeqCst);
++        }
+         for i in 0..STAGES {
+-            s.queued[i].store(snap.queued[i], Ordering::Relaxed);
+-            s.held[i].store(snap.held[i], Ordering::Relaxed);
+-            s.count[i].store(snap.count[i], Ordering::Relaxed);
+-            s.compute_cpu_ns[i].store(snap.compute_cpu_ns[i], Ordering::Relaxed);
+-            s.last_sample_ns[i].store(snap.last_sample_ns[i], Ordering::Relaxed);
++            s.worker_cpu_ns[i].store(snap.worker_cpu_ns[i], Ordering::SeqCst);
+         }
+-        s.offered.store(snap.offered, Ordering::Relaxed);
+-        s.completed.store(snap.completed, Ordering::Relaxed);
+-        s.done.store(snap.done as u32, Ordering::Relaxed);
+-        s.seq.fetch_add(1, Ordering::Release); // even = complete
++        for i in 0..STAGES {
++            s.runnable_delay_ns[i].store(snap.runnable_delay_ns[i], Ordering::SeqCst);
++        }
++        for i in 0..STAGES {
++            s.stage_phase[i].store(snap.stage_phase[i], Ordering::SeqCst);
++        }
++        s.seq.fetch_add(1, Ordering::SeqCst); // even = complete
+     }
+     pub fn snapshot(&self) -> io::Result<Snapshot> {
+         let s = self.state();
+         for _ in 0..500 {
+-            let first = s.seq.load(Ordering::Acquire);
+-            if first & 1 != 0 { std::hint::spin_loop(); continue; }
+-            let mut snap = Snapshot { capacity: s.capacity.load(Ordering::Relaxed), ..Snapshot::default() };
++            let first = s.seq.load(Ordering::SeqCst);
++            if first & 1 != 0 {
++                std::hint::spin_loop();
++                continue;
++            }
++            let mut snap = Snapshot {
++                capacity: s.capacity.load(Ordering::SeqCst),
++                ..Snapshot::default()
++            };
++            for i in 0..STAGES {
++                snap.queued[i] = s.queued[i].load(Ordering::SeqCst);
++                snap.held[i] = s.held[i].load(Ordering::SeqCst);
++                snap.count[i] = s.count[i].load(Ordering::SeqCst);
++                snap.compute_cpu_ns[i] = s.compute_cpu_ns[i].load(Ordering::SeqCst);
++                snap.last_sample_ns[i] = s.last_sample_ns[i].load(Ordering::SeqCst);
++            }
++            snap.offered = s.offered.load(Ordering::SeqCst);
++            snap.completed = s.completed.load(Ordering::SeqCst);
++            snap.done = s.done.load(Ordering::SeqCst) != 0;
++            snap.run_id = s.run_id.load(Ordering::SeqCst);
++            snap.observed_mono_ns = s.observed_mono_ns.load(Ordering::SeqCst);
++            snap.source_pid = s.source_pid.load(Ordering::SeqCst);
++            snap.source_start_ticks = s.source_start_ticks.load(Ordering::SeqCst);
++            snap.healthy = s.healthy.load(Ordering::SeqCst) != 0;
++            for i in 0..STAGES {
++                snap.worker_tids[i] = s.worker_tids[i].load(Ordering::SeqCst);
++            }
++            for i in 0..STAGES {
++                snap.worker_start_ticks[i] = s.worker_start_ticks[i].load(Ordering::SeqCst);
++            }
+             for i in 0..STAGES {
+-                snap.queued[i] = s.queued[i].load(Ordering::Relaxed);
+-                snap.held[i] = s.held[i].load(Ordering::Relaxed);
+-                snap.count[i] = s.count[i].load(Ordering::Relaxed);
+-                snap.compute_cpu_ns[i] = s.compute_cpu_ns[i].load(Ordering::Relaxed);
+-                snap.last_sample_ns[i] = s.last_sample_ns[i].load(Ordering::Relaxed);
++                snap.worker_state[i] = s.worker_state[i].load(Ordering::SeqCst);
++            }
++            for i in 0..STAGES {
++                snap.os_state[i] = s.os_state[i].load(Ordering::SeqCst);
++            }
++            for i in 0..STAGES {
++                snap.worker_cpu_ns[i] = s.worker_cpu_ns[i].load(Ordering::SeqCst);
++            }
++            for i in 0..STAGES {
++                snap.runnable_delay_ns[i] = s.runnable_delay_ns[i].load(Ordering::SeqCst);
++            }
++            for i in 0..STAGES {
++                snap.stage_phase[i] = s.stage_phase[i].load(Ordering::SeqCst);
++            }
++            if first == s.seq.load(Ordering::SeqCst) {
++                return Ok(snap);
+             }
+-            snap.offered = s.offered.load(Ordering::Relaxed);
+-            snap.completed = s.completed.load(Ordering::Relaxed);
+-            snap.done = s.done.load(Ordering::Relaxed) != 0;
+-            if first == s.seq.load(Ordering::Acquire) { return Ok(snap); }
+         }
+-        Err(io::Error::new(io::ErrorKind::WouldBlock, "unstable telemetry snapshot"))
++        Err(io::Error::new(
++            io::ErrorKind::WouldBlock,
++            "unstable telemetry snapshot",
++        ))
+     }
+ }
+ impl Drop for TelemetryMap {
+-    fn drop(&mut self) { unsafe { munmap(self.ptr.as_ptr().cast(), size_of::<SharedTelemetry>()); } }
++    fn drop(&mut self) {
++        unsafe {
++            munmap(self.ptr.as_ptr().cast(), size_of::<SharedTelemetry>());
++        }
++    }
++}
++
++/// Linux /proc identity and scheduler accounting, sampled independently of
++/// application counters. start_ticks protects against PID/TID reuse.
++#[derive(Debug, Clone, Copy)]
++pub struct ThreadObservation {
++    pub state: u8,
++    pub start_ticks: u64,
++    pub cpu_ns: u64,
++    pub runnable_delay_ns: u64,
++    pub cpu: i32,
++    pub policy: i32,
++}
++fn stat_fields(path: &str) -> io::Result<Vec<String>> {
++    let text = std::fs::read_to_string(path)?;
++    Ok(text
++        .rsplit_once(')')
++        .ok_or_else(|| io::Error::other("invalid /proc stat"))?
++        .1
++        .split_whitespace()
++        .map(str::to_owned)
++        .collect())
++}
++pub fn process_identity(pid: u32) -> io::Result<(u64, u8)> {
++    let f = stat_fields(&format!("/proc/{pid}/stat"))?;
++    if f.len() < 20 {
++        return Err(io::Error::other("short /proc stat"));
++    }
++    Ok((f[19].parse().map_err(io::Error::other)?, f[0].as_bytes()[0]))
++}
++pub fn thread_observation(pid: u32, tid: u32) -> io::Result<ThreadObservation> {
++    let base = format!("/proc/{pid}/task/{tid}");
++    let f = stat_fields(&format!("{base}/stat"))?;
++    if f.len() < 39 {
++        return Err(io::Error::other("short thread stat"));
++    }
++    let accounting = std::fs::read_to_string(format!("{base}/schedstat"))?;
++    let a: Vec<u64> = accounting
++        .split_whitespace()
++        .map(str::parse)
++        .collect::<Result<_, _>>()
++        .map_err(io::Error::other)?;
++    if a.len() < 2 {
++        return Err(io::Error::other("short schedstat"));
++    }
++    Ok(ThreadObservation {
++        state: f[0].as_bytes()[0],
++        start_ticks: f[19].parse().map_err(io::Error::other)?,
++        cpu_ns: a[0],
++        runnable_delay_ns: a[1],
++        cpu: f[36].parse().map_err(io::Error::other)?,
++        policy: f[38].parse().map_err(io::Error::other)?,
++    })
+ }
+ 
+ /// Current thread's kernel TID without architecture-specific syscall constants.
+ pub fn gettid() -> io::Result<u32> {
+     let link = std::fs::read_link("/proc/thread-self")?;
+-    let tid = link.file_name().and_then(|n| n.to_str())
+-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unexpected /proc/thread-self"))?;
+-    tid.parse::<u32>().map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
++    let tid = link.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
++        io::Error::new(io::ErrorKind::InvalidData, "unexpected /proc/thread-self")
++    })?;
++    tid.parse::<u32>()
++        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+ }
+ pub fn pin_current_thread(cpus: &[usize]) -> io::Result<()> {
+     let mut bits = [0u8; 128]; // supports CPU indices 0..1023
+     if cpus.is_empty() || cpus.iter().any(|&cpu| cpu >= bits.len() * 8) {
+-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid CPU affinity list"));
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            "invalid CPU affinity list",
++        ));
++    }
++    for &cpu in cpus {
++        bits[cpu / 8] |= 1 << (cpu % 8);
++    }
++    if unsafe { sched_setaffinity(0, bits.len(), bits.as_ptr()) } != 0 {
++        return Err(io::Error::last_os_error());
+     }
+-    for &cpu in cpus { bits[cpu / 8] |= 1 << (cpu % 8); }
+-    if unsafe { sched_setaffinity(0, bits.len(), bits.as_ptr()) } != 0 { return Err(io::Error::last_os_error()); }
+     Ok(())
+ }
+ pub fn parse_cpus(s: &str) -> io::Result<Vec<usize>> {
+-    let values = s.split(',').map(|x| x.trim().parse::<usize>())
+-        .collect::<Result<Vec<_>,_>>().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+-    if values.is_empty() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty CPU list")); }
++    let values = s
++        .split(',')
++        .map(|x| x.trim().parse::<usize>())
++        .collect::<Result<Vec<_>, _>>()
++        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
++    if values.is_empty() {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            "empty CPU list",
++        ));
++    }
+     Ok(values)
+ }
+ pub fn set_sched_ext(enable: bool) -> io::Result<()> {
+     let param = SchedParam { priority: 0 };
+     let policy = if enable { SCHED_EXT } else { 0 };
+-    if unsafe { sched_setscheduler(0, policy, &param) } != 0 { return Err(io::Error::last_os_error()); }
++    if unsafe { sched_setscheduler(0, policy, &param) } != 0 {
++        return Err(io::Error::last_os_error());
++    }
+     Ok(())
+ }
+ 
+@@ -215,50 +495,256 @@ const SYS_BPF: c_long = 280;
+ #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+ compile_error!("BPF syscall ABI currently supports only x86_64 and aarch64");
+ const BPF_MAP_UPDATE_ELEM: c_long = 2;
++const BPF_MAP_LOOKUP_ELEM: c_long = 1;
+ const BPF_MAP_DELETE_ELEM: c_long = 3;
+ const BPF_OBJ_GET: c_long = 7;
++const BPF_OBJ_GET_INFO_BY_FD: c_long = 15;
++const BPF_F_LOCK: u64 = 4;
+ 
+ #[repr(C)]
+ #[derive(Default)]
+-struct BpfAttrMap { map_fd: u32, pad: u32, key: u64, value: u64, flags: u64 }
++struct BpfAttrMap {
++    map_fd: u32,
++    pad: u32,
++    key: u64,
++    value: u64,
++    flags: u64,
++}
+ #[repr(C)]
+ #[derive(Default)]
+-struct BpfAttrObject { pathname: u64, bpf_fd: u32, file_flags: u32, path_fd: i32, pad: u32 }
++struct BpfAttrObject {
++    pathname: u64,
++    bpf_fd: u32,
++    file_flags: u32,
++    path_fd: i32,
++    pad: u32,
++}
++#[repr(C)]
++struct BpfAttrInfo {
++    bpf_fd: u32,
++    info_len: u32,
++    info: u64,
++}
++/// Stable prefix; the kernel supports truncated info buffers.
++#[repr(C)]
++#[derive(Default, Clone, Copy)]
++struct BpfMapInfo {
++    map_type: u32,
++    id: u32,
++    key_size: u32,
++    value_size: u32,
++    max_entries: u32,
++    map_flags: u32,
++}
+ fn bpf_call(cmd: c_long, arg: *const c_void, size: usize) -> io::Result<c_int> {
+     let ret = unsafe { syscall(SYS_BPF, cmd, arg, size) };
+-    if ret < 0 { Err(io::Error::last_os_error()) } else { Ok(ret as c_int) }
++    if ret < 0 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(ret as c_int)
++    }
+ }
+ 
+-pub struct BpfMapFile(File);
++pub struct BpfMapFile(File, BpfMapInfo);
+ impl BpfMapFile {
+     pub fn from_pinned(path: &str) -> io::Result<Self> {
+         let c = CString::new(path).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+-        let arg = BpfAttrObject { pathname: c.as_ptr() as u64, ..BpfAttrObject::default() };
+-        let fd = bpf_call(BPF_OBJ_GET, (&arg as *const BpfAttrObject).cast(), size_of::<BpfAttrObject>())?;
++        let arg = BpfAttrObject {
++            pathname: c.as_ptr() as u64,
++            ..BpfAttrObject::default()
++        };
++        let fd = bpf_call(
++            BPF_OBJ_GET,
++            (&arg as *const BpfAttrObject).cast(),
++            size_of::<BpfAttrObject>(),
++        )?;
+         // SAFETY: SYS_bpf returns a new owned file descriptor on success.
+-        Ok(Self(unsafe { File::from_raw_fd(fd) }))
++        let file = unsafe { File::from_raw_fd(fd) };
++        let mut info = BpfMapInfo::default();
++        let attr = BpfAttrInfo {
++            bpf_fd: fd as u32,
++            info_len: size_of::<BpfMapInfo>() as u32,
++            info: (&mut info as *mut BpfMapInfo) as u64,
++        };
++        bpf_call(
++            BPF_OBJ_GET_INFO_BY_FD,
++            (&attr as *const BpfAttrInfo).cast(),
++            size_of::<BpfAttrInfo>(),
++        )?;
++        // Per-CPU maps use larger syscall buffers than value_size. This minimal
++        // API supports only the ordinary hash/array maps used by this project.
++        if !matches!(info.map_type, 1 | 2) {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                "unsupported BPF map type",
++            ));
++        }
++        Ok(Self(file, info))
+     }
+     pub fn update<K: Sized, V: Sized>(&self, key: &K, value: &V) -> io::Result<()> {
+-        let attr = BpfAttrMap { map_fd: self.0.as_raw_fd() as u32, key: (key as *const K) as u64,
+-            value: (value as *const V) as u64, ..BpfAttrMap::default() };
+-        bpf_call(BPF_MAP_UPDATE_ELEM, (&attr as *const BpfAttrMap).cast(), size_of::<BpfAttrMap>()).map(|_| ())
++        self.update_flags(key, value, 0)
++    }
++    fn update_flags<K: Sized, V: Sized>(&self, key: &K, value: &V, flags: u64) -> io::Result<()> {
++        if size_of::<K>() != self.1.key_size as usize
++            || size_of::<V>() != self.1.value_size as usize
++        {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                "BPF map update ABI mismatch",
++            ));
++        }
++        let attr = BpfAttrMap {
++            map_fd: self.0.as_raw_fd() as u32,
++            key: (key as *const K) as u64,
++            value: (value as *const V) as u64,
++            flags,
++            ..BpfAttrMap::default()
++        };
++        bpf_call(
++            BPF_MAP_UPDATE_ELEM,
++            (&attr as *const BpfAttrMap).cast(),
++            size_of::<BpfAttrMap>(),
++        )
++        .map(|_| ())
+     }
+     pub fn delete<K: Sized>(&self, key: &K) -> io::Result<()> {
+-        let attr = BpfAttrMap { map_fd: self.0.as_raw_fd() as u32, key: (key as *const K) as u64,
+-            ..BpfAttrMap::default() };
+-        bpf_call(BPF_MAP_DELETE_ELEM, (&attr as *const BpfAttrMap).cast(), size_of::<BpfAttrMap>()).map(|_| ())
++        if size_of::<K>() != self.1.key_size as usize {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                "BPF map key ABI mismatch",
++            ));
++        }
++        let attr = BpfAttrMap {
++            map_fd: self.0.as_raw_fd() as u32,
++            key: (key as *const K) as u64,
++            ..BpfAttrMap::default()
++        };
++        bpf_call(
++            BPF_MAP_DELETE_ELEM,
++            (&attr as *const BpfAttrMap).cast(),
++            size_of::<BpfAttrMap>(),
++        )
++        .map(|_| ())
++    }
++}
++
++/// The only supported writer for stage_weights. Rejects the old 24-byte map
++/// before touching it. The kernel takes the same lock as the BPF reader.
++pub struct WeightPublisher(BpfMapFile);
++impl WeightPublisher {
++    pub fn open(path: &str) -> io::Result<Self> {
++        let map = BpfMapFile::from_pinned(path)?;
++        if map.1.map_type != 2
++            || map.1.key_size != 4
++            || map.1.value_size != 32
++            || map.1.max_entries != 1
++        {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                "stage_weights ABI mismatch: detach old loader and recreate v2 maps",
++            ));
++        }
++        Ok(Self(map))
++    }
++    pub fn publish(&self, vector: WeightVector) -> io::Result<()> {
++        self.0
++            .update_flags(&0u32, &WeightState::new(vector, true), BPF_F_LOCK)
++    }
++    /// Explicitly mark the permanent array slot as unpublished.
++    pub fn withdraw(&self, epoch: u32) -> io::Result<()> {
++        let value = WeightVector {
++            epoch,
++            stage: [EQUAL_WEIGHT; STAGES],
++            updated_mono_ns: 0,
++        };
++        self.0
++            .update_flags(&0u32, &WeightState::new(value, false), BPF_F_LOCK)
++    }
++    pub fn read(&self) -> io::Result<WeightState> {
++        let key = 0u32;
++        let mut value = WeightState::default();
++        let attr = BpfAttrMap {
++            map_fd: self.0 .0.as_raw_fd() as u32,
++            key: (&key as *const u32) as u64,
++            value: (&mut value as *mut WeightState) as u64,
++            flags: BPF_F_LOCK,
++            ..BpfAttrMap::default()
++        };
++        bpf_call(
++            BPF_MAP_LOOKUP_ELEM,
++            (&attr as *const BpfAttrMap).cast(),
++            size_of::<BpfAttrMap>(),
++        )?;
++        Ok(value)
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    #[test] fn abi_sizes() {
++    #[test]
++    fn telemetry_coherent_updates_and_replacement() {
++        let path =
++            std::env::temp_dir().join(format!("bpos-abi-{}-{}", std::process::id(), mono_ns()));
++        let map = std::sync::Arc::new(TelemetryMap::create(&path, 8).unwrap());
++        assert!(TelemetryMap::create(&path, 8).is_err()); // never truncate a live mapping
++        let reader = TelemetryMap::open(&path).unwrap();
++        let writer = map.clone();
++        let h = std::thread::spawn(move || {
++            for n in 1..20_000 {
++                writer.publish(&Snapshot {
++                    run_id: n,
++                    count: [n; 3],
++                    compute_cpu_ns: [n * 7; 3],
++                    worker_cpu_ns: [n * 11; 3],
++                    observed_mono_ns: n * 13,
++                    healthy: true,
++                    ..Snapshot::default()
++                });
++            }
++        });
++        let mut accepted = 0;
++        for _ in 0..20_000 {
++            if let Ok(s) = reader.snapshot() {
++                assert_eq!(s.count, [s.run_id; 3]);
++                assert_eq!(s.compute_cpu_ns, [s.run_id * 7; 3]);
++                assert_eq!(s.worker_cpu_ns, [s.run_id * 11; 3]);
++                assert_eq!(s.observed_mono_ns, s.run_id * 13);
++                accepted += 1;
++            }
++        }
++        h.join().unwrap();
++        assert!(accepted > 0);
++        std::fs::remove_file(&path).unwrap();
++        let replacement = TelemetryMap::create(&path, 4).unwrap();
++        assert!(!reader.is_current(&path).unwrap());
++        assert!(replacement.is_current(&path).unwrap());
++        std::fs::remove_file(path).unwrap();
++    }
++    #[test]
++    fn abi_sizes() {
+         assert_eq!(size_of::<WeightVector>(), 24);
+         assert_eq!(size_of::<StageEntry>(), 8);
++        assert_eq!(size_of::<WeightState>(), 32);
++        assert_eq!(std::mem::offset_of!(WeightState, value), 8);
++        assert_eq!(std::mem::offset_of!(WeightVector, updated_mono_ns), 16);
++        assert_eq!(size_of::<RunEvent>(), 104);
++        assert_eq!(std::mem::offset_of!(RunEvent, publication), 48);
++        assert_eq!(std::mem::offset_of!(RunEvent, tid), 72);
++    }
++    #[test]
++    fn run_event_decoding_checks_length_and_offsets() {
++        assert!(RunEvent::from_bytes(&[0; 103]).is_err());
++        let mut raw = [0u8; 104];
++        raw[48..52].copy_from_slice(&123u32.to_ne_bytes());
++        raw[84..88].copy_from_slice(&1500u32.to_ne_bytes());
++        let event = RunEvent::from_bytes(&raw).unwrap();
++        assert_eq!(event.publication.epoch, 123);
++        assert_eq!(event.effective_weight, 1500);
+     }
+-    #[test] fn cpu_list_parsing() {
+-        assert_eq!(parse_cpus("1, 2").unwrap(), vec![1,2]);
++    #[test]
++    fn cpu_list_parsing() {
++        assert_eq!(parse_cpus("1, 2").unwrap(), vec![1, 2]);
+         assert!(parse_cpus("one").is_err());
+     }
+ }
+diff --git a/crates/bpos-loader/Cargo.toml b/crates/bpos-loader/Cargo.toml
+index 6414c20..d9cb729 100644
+--- a/crates/bpos-loader/Cargo.toml
++++ b/crates/bpos-loader/Cargo.toml
+@@ -9,4 +9,4 @@ license = "MIT"
+ [dependencies]
+ bpos-ipc = { path = "../bpos-ipc" }
+ libbpf-rs = "=0.27.2"
+-ctrlc = "3.4"
++ctrlc = { version = "3.4", features = ["termination"] }
+diff --git a/crates/bpos-loader/src/main.rs b/crates/bpos-loader/src/main.rs
+index e100459..aa0e179 100644
+--- a/crates/bpos-loader/src/main.rs
++++ b/crates/bpos-loader/src/main.rs
+@@ -1,76 +1,132 @@
+-//! Rust/libbpf-rs loader for the C/eBPF sched_ext implementation.
+-//! Requires root, bpffs, compatible Linux kernel and built BPF object.
+-use bpos_ipc::{EQUAL_WEIGHT, WeightVector, TASKS_PATH, WEIGHTS_PATH};
+-use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::Arc;
+-use libbpf_rs::{set_print, MapCore, MapFlags, ObjectBuilder, PrintLevel};
++//! Loader with owned-pin cleanup and optional per-execution kernel diagnostics.
++use bpos_ipc::{RunEvent, WeightState, WeightVector, EQUAL_WEIGHT, TASKS_PATH, WEIGHTS_PATH};
++use libbpf_rs::{set_print, MapCore, MapFlags, ObjectBuilder, PrintLevel, RingBufferBuilder};
++use std::cell::RefCell;
+ use std::error::Error;
+-use std::fs;
++use std::fs::{self, File};
++use std::io::{BufWriter, Write};
+ use std::os::unix::ffi::OsStrExt;
+ use std::path::PathBuf;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::Arc;
+ use std::thread;
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ fn bytes<T: Sized>(v: &T) -> &[u8] {
+-    // SAFETY: only called for repr(C), fully initialized PODs below.
++    // Only called with fully initialized integer-only, padding-free ABI types.
+     unsafe { std::slice::from_raw_parts((v as *const T).cast::<u8>(), std::mem::size_of::<T>()) }
+ }
++
++/// Only paths pinned successfully by this instance are owned. Declared before
++/// the struct_ops link, so error paths drop the link before removing pins.
++#[derive(Default)]
++struct Pins(Vec<&'static str>);
++impl Drop for Pins {
++    fn drop(&mut self) {
++        for path in &self.0 {
++            if let Err(e) = fs::remove_file(path) { eprintln!("bpos-loader: unpin {path}: {e}"); }
++        }
++    }
++}
++fn print_counters(obj: &libbpf_rs::Object) -> Result<(), Box<dyn Error>> {
++    let map = obj.maps().find(|m| m.name().as_bytes() == b"counters").ok_or("counters missing")?;
++    let mut values = [0u64; 8];
++    for (id, value) in values.iter_mut().enumerate() {
++        let raw = map.lookup(&(id as u32).to_ne_bytes(), MapFlags::ANY)?.ok_or("counter missing")?;
++        *value = u64::from_ne_bytes(raw.as_slice().try_into()?);
++    }
++    println!("[bpos-loader] enqueue_callbacks={} running_callbacks={} dispatch_callbacks={} moved={} stopping_callbacks={} event_drops={} storage_failures={} bypass_running={}",
++        values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]);
++    Ok(())
++}
+ fn run() -> Result<(), Box<dyn Error>> {
+-    let path = std::env::args().nth(1).map(PathBuf::from)
+-        .unwrap_or_else(|| "bpf/build/scx_bpos.bpf.o".into());
+-    if !path.exists() { return Err(format!("BPF object not found: {}. Run `make bpf` first.",path.display()).into()); }
+-    let mut builder = ObjectBuilder::default();
+-    let level = if std::env::var_os("BPOS_LIBBPF_DEBUG").is_some() {
+-        PrintLevel::Debug
+-    } else {
+-        PrintLevel::Warn
+-    };
++    let mut args = std::env::args().skip(1);
++    let path = args.next().map(PathBuf::from).unwrap_or_else(|| "bpf/build/scx_bpos.bpf.o".into());
++    let mut events_path = None;
++    while let Some(arg) = args.next() {
++        match arg.as_str() {
++            "--events" => events_path = Some(PathBuf::from(args.next().ok_or("--events needs a path")?)),
++            _ => return Err(format!("unknown loader argument: {arg}").into()),
++        }
++    }
++    if !path.exists() { return Err(format!("BPF object missing: {}. Run make bpf.", path.display()).into()); }
++    if fs::read_to_string("/sys/kernel/sched_ext/state")?.trim() != "disabled" {
++        return Err("an existing sched_ext scheduler is active".into());
++    }
++    for name in [WEIGHTS_PATH, TASKS_PATH] {
++        if PathBuf::from(name).try_exists()? {
++            return Err(format!("existing pin {name}; investigate its owner first").into());
++        }
++    }
++    let stopping = Arc::new(AtomicBool::new(false));
++    let stopper = Arc::clone(&stopping);
++    ctrlc::set_handler(move || stopper.store(true, Ordering::Relaxed))?;
++    let mut writer = events_path.map(|p| File::create_new(p).map(BufWriter::new)).transpose()?;
++    if let Some(csv) = &mut writer {
++        writeln!(csv, "read_begin_ns,read_ns,start_ns,stop_ns,slice_ns,remaining_slice_ns,epoch,w_a,w_b,w_c,updated_mono_ns,tid,stage,cpu,effective_weight,reason,custom_enqueue,runnable,present")?;
++    }
++    let writer = RefCell::new(writer);
++    let event_error = RefCell::new(None);
++    let level = if std::env::var_os("BPOS_LIBBPF_DEBUG").is_some() { PrintLevel::Debug } else { PrintLevel::Warn };
+     set_print(Some((level, |_, message| eprint!("{message}"))));
+-    let open = builder.open_file(&path)?;
+-    let mut obj = open.load()?;
++    let mut obj = ObjectBuilder::default().open_file(&path)?.load()?;
++    let mut pins = Pins::default();
+     let key = 0u32.to_ne_bytes();
+-    let initial = WeightVector { epoch: 1, stage: [EQUAL_WEIGHT; 3], updated_mono_ns: 0 };
+-    // Pin and initialize maps before attaching. Unknown/stale weights mean equal weights.
++    let initial = WeightState::new(WeightVector { epoch: 1, stage: [EQUAL_WEIGHT; 3], updated_mono_ns: 0 }, false);
+     {
+-        let mut weights = obj.maps_mut().find(|m| m.name().as_bytes() == b"stage_weights")
+-            .ok_or("stage_weights BPF map missing")?;
+-        weights.update(&key, bytes(&initial), MapFlags::ANY)?;
+-        weights.pin(WEIGHTS_PATH)?;
++        let mut map = obj.maps_mut().find(|m| m.name().as_bytes() == b"stage_weights").ok_or("stage_weights missing")?;
++        map.update(&key, bytes(&initial), MapFlags::LOCK)?;
++        map.pin(WEIGHTS_PATH)?;
++        pins.0.push(WEIGHTS_PATH);
++        let mut map = obj.maps_mut().find(|m| m.name().as_bytes() == b"stage_by_tid").ok_or("stage_by_tid missing")?;
++        map.pin(TASKS_PATH)?;
++        pins.0.push(TASKS_PATH);
+     }
+     {
+-        let mut tids = obj.maps_mut().find(|m| m.name().as_bytes() == b"stage_by_tid")
+-            .ok_or("stage_by_tid BPF map missing")?;
+-        tids.pin(TASKS_PATH)?;
++        let map = obj.maps().find(|m| m.name().as_bytes() == b"diagnostics").ok_or("diagnostics missing")?;
++        map.update(&key, &u32::from(writer.borrow().is_some()).to_ne_bytes(), MapFlags::ANY)?;
+     }
+-    let link = match (|| {
+-        let mut ops = obj.maps_mut().find(|m| m.name().as_bytes() == b"bpos_ops")
+-            .ok_or("bpos_ops struct_ops map missing")?;
+-        ops.attach_struct_ops().map_err(|e| -> Box<dyn Error> { Box::new(e) })
+-    })() {
+-        Ok(l) => l,
+-        Err(e) => { let _=fs::remove_file(WEIGHTS_PATH); let _=fs::remove_file(TASKS_PATH); return Err(e); }
+-    };
+-    println!("BackpressureOS ATTACHED (partial SCHED_EXT). Ctrl+C or stop this process to detach.");
++    let link = obj.maps_mut().find(|m| m.name().as_bytes() == b"bpos_ops")
++        .ok_or("bpos_ops missing")?.attach_struct_ops()?;
++    let events = obj.maps().find(|m| m.name().as_bytes() == b"run_events").ok_or("run_events missing")?;
++    let mut builder = RingBufferBuilder::new();
++    builder.add(&events, |raw| {
++        let result = (|| -> Result<(), Box<dyn Error>> {
++            let e = RunEvent::from_bytes(raw)?;
++            if let Some(csv) = writer.borrow_mut().as_mut() {
++                writeln!(csv, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
++                    e.read_begin_ns, e.read_ns, e.start_ns, e.stop_ns, e.slice_ns, e.remaining_slice_ns,
++                    e.publication.epoch, e.publication.stage[0], e.publication.stage[1], e.publication.stage[2],
++                    e.publication.updated_mono_ns, e.tid, e.stage, e.cpu, e.effective_weight, e.reason,
++                    e.custom_enqueue, e.runnable, e.present)?;
++            }
++            Ok(())
++        })();
++        if let Err(e) = result { *event_error.borrow_mut() = Some(e.to_string()); return -5; }
++        0
++    })?;
++    let ring = builder.build()?;
++    println!("BackpressureOS ATTACHED (partial SCHED_EXT), weight ABI v2 (BPF_F_LOCK).");
+     println!("Maps: {WEIGHTS_PATH}, {TASKS_PATH}");
+-    println!("Verify: cat /sys/kernel/sched_ext/state && cat /sys/kernel/sched_ext/root/ops");
+-    println!("Run: sudo cat /sys/kernel/tracing/trace_pipe  (look for BackpressureOS enqueue callback)");
+-    println!("Then run benchmark with --sched-ext to enroll only its three worker threads.");
+-    let stopping = Arc::new(AtomicBool::new(false));
+-    let stopper = Arc::clone(&stopping);
+-    ctrlc::set_handler(move || stopper.store(true, Ordering::Relaxed))?;
++    let mut last = Instant::now();
+     while !stopping.load(Ordering::Relaxed) {
+-        thread::sleep(Duration::from_secs(1));
+-        let map = obj.maps().find(|m| m.name().as_bytes() == b"counters").ok_or("counters map missing")?;
+-        let counter = |id: u32| -> Result<u64, Box<dyn Error>> {
+-            let raw = map.lookup(&id.to_ne_bytes(), MapFlags::ANY)?.ok_or("counter lookup missing")?;
+-            if raw.len() != 8 { return Err("counter value must be u64".into()); }
+-            Ok(u64::from_ne_bytes(raw.as_slice().try_into()?))
+-        };
+-        println!("[bpos-loader] enqueue_callbacks={} running_callbacks={}", counter(0)?, counter(1)?);
++        if writer.borrow().is_some() {
++            let ret = ring.poll_raw(Duration::from_millis(100));
++            if ret < 0 && ret != -4 { return Err(format!("ring poll {ret}: {:?}", event_error.borrow()).into()); }
++        } else { thread::sleep(Duration::from_millis(100)); }
++        if last.elapsed() >= Duration::from_secs(1) {
++            print_counters(&obj)?;
++            last = Instant::now();
++            if fs::read_to_string("/sys/kernel/sched_ext/state")?.trim() != "enabled" {
++                return Err("scheduler detached unexpectedly".into());
++            }
++        }
+     }
+-    drop(link); // detach the scheduler before unpinning maps
+-    let _ = fs::remove_file(WEIGHTS_PATH);
+-    let _ = fs::remove_file(TASKS_PATH);
++    drop(link);
++    ring.consume()?;
++    if let Some(csv) = writer.borrow_mut().as_mut() { csv.flush()?; }
++    print_counters(&obj)?;
++    drop(pins);
+     println!("BackpressureOS unloaded");
+     Ok(())
+ }
+diff --git a/crates/bpos-policy/src/lib.rs b/crates/bpos-policy/src/lib.rs
+index 93134a1..b39120e 100644
+--- a/crates/bpos-policy/src/lib.rs
++++ b/crates/bpos-policy/src/lib.rs
+@@ -3,18 +3,42 @@
+ use bpos_ipc::{Snapshot, STAGES, WEIGHT_SCALE};
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+-pub enum Mode { Equal, Cost, Frozen, Full }
++pub enum Mode {
++    Equal,
++    Static,
++    Cost,
++    Frozen,
++    Full,
++}
+ impl Mode {
+     pub fn parse(s: &str) -> Result<Self, String> {
+-        match s { "equal" => Ok(Self::Equal), "cost" => Ok(Self::Cost),
+-            "frozen" => Ok(Self::Frozen), "full" => Ok(Self::Full),
+-            _ => Err(format!("invalid policy mode '{s}'")) }
++        match s {
++            "equal" => Ok(Self::Equal),
++            "static" => Ok(Self::Static),
++            "cost" => Ok(Self::Cost),
++            "frozen" => Ok(Self::Frozen),
++            "full" => Ok(Self::Full),
++            _ => Err(format!("invalid policy mode '{s}'")),
++        }
++    }
++}
++
++/// Validate a true fixed-weight baseline against the kernel's vector contract.
++/// Call this when accepting configuration, before starting any workers.
++pub fn validate_static_weights(weights: [u32; STAGES]) -> Result<(), String> {
++    if weights.iter().any(|w| !(150..=2700).contains(w)) {
++        return Err("static weights must each be in 150..=2700".into());
++    }
++    if weights.iter().map(|&w| u64::from(w)).sum::<u64>() != u64::from(WEIGHT_SCALE) {
++        return Err(format!("static weights must sum to {WEIGHT_SCALE}"));
+     }
++    Ok(())
+ }
+ 
+ #[derive(Debug, Clone)]
+ pub struct Policy {
+     pub mode: Mode,
++    pub static_weights: [u32; STAGES],
+     pub frozen: [f64; STAGES],
+     pub cost_tau_ms: f64,
+     pub weight_tau_ms: f64,
+@@ -28,17 +52,45 @@ pub struct Policy {
+ 
+ impl Policy {
+     pub fn new(mode: Mode) -> Self {
+-        Self { mode, frozen: [1.0, 1.0, 1.5], cost_tau_ms: 100.0,
+-            weight_tau_ms: 100.0, cost_ns: [None; STAGES],
+-            last_count: [0; STAGES], last_cpu_ns: [0; STAGES],
++        Self {
++            mode,
++            static_weights: [1000; STAGES],
++            frozen: [1.0, 1.0, 1.5],
++            cost_tau_ms: 100.0,
++            weight_tau_ms: 100.0,
++            cost_ns: [None; STAGES],
++            last_count: [0; STAGES],
++            last_cpu_ns: [0; STAGES],
+             last_cost_update_ns: [0; STAGES],
+-            weights: [1.0 / 3.0; STAGES], last_tick_ns: 0 }
++            weights: [1.0 / 3.0; STAGES],
++            last_tick_ns: 0,
++        }
++    }
++    pub fn costs(&self) -> [Option<f64>; STAGES] {
++        self.cost_ns
++    }
++    pub fn normalized_weights(&self) -> [f64; STAGES] {
++        self.weights
+     }
+-    pub fn costs(&self) -> [Option<f64>; STAGES] { self.cost_ns }
+-    pub fn normalized_weights(&self) -> [f64; STAGES] { self.weights }
+     pub fn tick(&mut self, s: &Snapshot, now_ns: u64) -> [u32; STAGES] {
+-        let dt_ms = if self.last_tick_ns == 0 || now_ns <= self.last_tick_ns { 20.0 }
+-            else { (now_ns - self.last_tick_ns) as f64 / 1e6 };
++        if self.mode == Mode::Static {
++            // Static output has no cold-start requirement, smoothing, cost
++            // adaptation, or queue correction. Configuration must be validated
++            // by the caller; retain equal fallback if a caller bypasses that.
++            let fixed = if validate_static_weights(self.static_weights).is_ok() {
++                self.static_weights
++            } else {
++                [1000; STAGES]
++            };
++            self.weights = fixed.map(|w| f64::from(w) / f64::from(WEIGHT_SCALE));
++            self.last_tick_ns = now_ns;
++            return fixed;
++        }
++        let dt_ms = if self.last_tick_ns == 0 || now_ns <= self.last_tick_ns {
++            20.0
++        } else {
++            (now_ns - self.last_tick_ns) as f64 / 1e6
++        };
+         self.last_tick_ns = now_ns;
+ 
+         for i in 0..STAGES {
+@@ -49,8 +101,13 @@ impl Policy {
+                     self.cost_ns[i] = Some(match self.cost_ns[i] {
+                         None => avg,
+                         Some(old) => {
+-                            let elapsed = if self.last_cost_update_ns[i] == 0 || now_ns <= self.last_cost_update_ns[i]
+-                                { dt_ms } else { (now_ns - self.last_cost_update_ns[i]) as f64 / 1e6 };
++                            let elapsed = if self.last_cost_update_ns[i] == 0
++                                || now_ns <= self.last_cost_update_ns[i]
++                            {
++                                dt_ms
++                            } else {
++                                (now_ns - self.last_cost_update_ns[i]) as f64 / 1e6
++                            };
+                             let alpha = (-elapsed / self.cost_tau_ms.max(0.001)).exp();
+                             alpha * old + (1.0 - alpha) * avg
+                         }
+@@ -62,25 +119,27 @@ impl Policy {
+             self.last_cpu_ns[i] = s.compute_cpu_ns[i];
+         }
+ 
+-        let mut target = [1.0/3.0; STAGES];
++        let mut target = [1.0 / 3.0; STAGES];
+         if self.mode != Mode::Equal && self.cost_ns.iter().all(Option::is_some) {
+             let mut x = [0.0f64; 4];
+             for i in 0..STAGES {
+-                x[i] = ((s.queued[i] as f64 + s.held[i] as f64) /
+-                    (s.capacity.max(1) as f64 + 1.0)).clamp(0.0, 1.0);
++                x[i] = ((s.queued[i] as f64 + s.held[i] as f64) / (s.capacity.max(1) as f64 + 1.0))
++                    .clamp(0.0, 1.0);
+             }
+             let mut score = [0.0f64; STAGES];
+             for i in 0..STAGES {
+                 let mult = match self.mode {
+-                    Mode::Equal | Mode::Cost => 1.0,
++                    Mode::Equal | Mode::Static | Mode::Cost => 1.0,
+                     Mode::Frozen => self.frozen[i].clamp(0.5, 2.0),
+-                    Mode::Full => (1.0 + x[i] - x[i+1]).clamp(0.5, 2.0),
++                    Mode::Full => (1.0 + x[i] - x[i + 1]).clamp(0.5, 2.0),
+                 };
+                 score[i] = self.cost_ns[i].unwrap_or(1.0) * mult;
+             }
+             let sum: f64 = score.iter().sum();
+             if sum.is_finite() && sum > 0.0 {
+-                for i in 0..STAGES { target[i] = 0.05 + 0.85 * score[i] / sum; }
++                for i in 0..STAGES {
++                    target[i] = 0.05 + 0.85 * score[i] / sum;
++                }
+             }
+         }
+         let alpha = (-dt_ms / self.weight_tau_ms.max(0.001)).exp();
+@@ -95,16 +154,21 @@ impl Policy {
+ /// assigned a zero weight. Equal task weights are [1000, 1000, 1000].
+ pub fn quantize(weights: [f64; STAGES]) -> [u32; STAGES] {
+     let sum: f64 = weights.iter().sum();
+-    if !sum.is_finite() || sum <= 0.0 { return [1000; STAGES]; }
++    if !sum.is_finite() || sum <= 0.0 {
++        return [1000; STAGES];
++    }
+     let raw = weights.map(|x| x.max(0.0) / sum * WEIGHT_SCALE as f64);
+     let mut out = raw.map(|x| x.floor() as u32);
+     let mut missing = WEIGHT_SCALE - out.iter().sum::<u32>();
+     while missing > 0 {
+         let mut best = 0;
+         for i in 1..STAGES {
+-            if (raw[i] - out[i] as f64) > (raw[best] - out[best] as f64) { best = i; }
++            if (raw[i] - out[i] as f64) > (raw[best] - out[best] as f64) {
++                best = i;
++            }
+         }
+-        out[best] += 1; missing -= 1;
++        out[best] += 1;
++        missing -= 1;
+     }
+     out
+ }
+@@ -113,45 +177,106 @@ pub fn quantize(weights: [f64; STAGES]) -> [u32; STAGES] {
+ mod tests {
+     use super::*;
+     fn samples() -> Snapshot {
+-        Snapshot { capacity: 16, count: [5; 3], compute_cpu_ns: [10_000_000, 15_000_000, 20_000_000],
+-            queued: [2,14,2], held: [1; 3], ..Snapshot::default() }
++        Snapshot {
++            capacity: 16,
++            count: [5; 3],
++            compute_cpu_ns: [10_000_000, 15_000_000, 20_000_000],
++            queued: [2, 14, 2],
++            held: [1; 3],
++            ..Snapshot::default()
++        }
+     }
+-    #[test] fn equal_is_equal_even_under_congestion() {
++    #[test]
++    fn equal_is_equal_even_under_congestion() {
+         let mut p = Policy::new(Mode::Equal);
+         assert_eq!(p.tick(&samples(), 1_000_000), [1000; 3]);
+     }
+-    #[test] fn cold_start_requires_samples_from_every_stage() {
++    #[test]
++    fn static_weights_hold_from_cold_start_through_changing_telemetry() {
++        let mut p = Policy::new(Mode::Static);
++        p.static_weights = [1500, 750, 750];
++        p.weight_tau_ms = 60_000.0;
++        assert_eq!(p.tick(&Snapshot::default(), 1_000_000), [1500, 750, 750]);
++        let mut s = samples();
++        for tick in 1..=100 {
++            s.count = [tick * 5, tick * 2, tick];
++            s.compute_cpu_ns = [tick * 1_000_000, tick * 10_000_000, tick * 40_000_000];
++            s.queued = if tick.is_multiple_of(2) {
++                [16, 0, 0]
++            } else {
++                [0, 0, 16]
++            };
++            assert_eq!(p.tick(&s, tick * 20_000_000), [1500, 750, 750]);
++        }
++        assert_eq!(p.normalized_weights(), [0.5, 0.25, 0.25]);
++    }
++    #[test]
++    fn static_configuration_validation() {
++        assert_eq!(Mode::parse("static").unwrap(), Mode::Static);
++        for valid in [
++            [1000; 3],
++            [2700, 150, 150],
++            [150, 2700, 150],
++            [150, 150, 2700],
++        ] {
++            assert!(validate_static_weights(valid).is_ok(), "{valid:?}");
++        }
++        for invalid in [
++            [149, 1500, 1351],
++            [2701, 150, 150],
++            [1000, 1000, 999],
++            [u32::MAX; 3],
++        ] {
++            assert!(validate_static_weights(invalid).is_err(), "{invalid:?}");
++        }
++    }
++    #[test]
++    fn static_defaults_and_invalid_configuration_fail_closed() {
++        let mut p = Policy::new(Mode::Static);
++        assert_eq!(p.tick(&samples(), 1_000_000), [1000; 3]);
++        p.static_weights = [1000, 1000, 1001];
++        assert_eq!(p.tick(&samples(), 20_000_000), [1000; 3]);
++    }
++    #[test]
++    fn cold_start_requires_samples_from_every_stage() {
+         let mut p = Policy::new(Mode::Cost);
+-        let mut s = samples(); s.count[2] = 0;
++        let mut s = samples();
++        s.count[2] = 0;
+         assert_eq!(p.tick(&s, 1_000_000), [1000; 3]);
+     }
+-    #[test] fn cost_adaptation_emphasizes_expensive_stage() {
++    #[test]
++    fn cost_adaptation_emphasizes_expensive_stage() {
+         let mut p = Policy::new(Mode::Cost);
+         p.weight_tau_ms = 0.001;
+         let w = p.tick(&samples(), 1_000_000);
+         assert_eq!(w.iter().sum::<u32>(), WEIGHT_SCALE);
+         assert!(w[2] > w[1] && w[1] > w[0], "{w:?}");
+     }
+-    #[test] fn live_queue_feedback_differs_from_cost_only() {
++    #[test]
++    fn live_queue_feedback_differs_from_cost_only() {
+         let mut p = Policy::new(Mode::Full);
+         p.weight_tau_ms = 0.001;
+         let w = p.tick(&samples(), 1_000_000);
+         assert!(w[1] > w[0], "{w:?}");
+         assert_eq!(w.iter().sum::<u32>(), WEIGHT_SCALE);
+     }
+-    #[test] fn feedback_frozen_multiplier_is_distinct() {
++    #[test]
++    fn feedback_frozen_multiplier_is_distinct() {
+         let mut p = Policy::new(Mode::Frozen);
+         p.weight_tau_ms = 0.001;
+         let w = p.tick(&samples(), 1_000_000);
+         assert!(w[2] > w[0]);
+     }
+-    #[test] fn quantization_preserves_sum() {
+-        for w in [[0.1,0.2,0.7],[0.05,0.05,0.9],[1.0,1.0,1.0]] {
+-            let q = quantize(w); assert_eq!(q.iter().sum::<u32>(), WEIGHT_SCALE);
++    #[test]
++    fn quantization_preserves_sum() {
++        for w in [[0.1, 0.2, 0.7], [0.05, 0.05, 0.9], [1.0, 1.0, 1.0]] {
++            let q = quantize(w);
++            assert_eq!(q.iter().sum::<u32>(), WEIGHT_SCALE);
+             assert!(q.iter().all(|x| *x > 0));
+         }
+     }
+-    #[test] fn zero_completions_do_not_clear_last_estimate() {
++    #[test]
++    fn zero_completions_do_not_clear_last_estimate() {
+         let mut p = Policy::new(Mode::Cost);
+         p.tick(&samples(), 1_000_000);
+         let old = p.costs();
+diff --git a/docs/AGENT_HANDOFF.md b/docs/AGENT_HANDOFF.md
+index 8025f41..723e4cc 100644
+--- a/docs/AGENT_HANDOFF.md
++++ b/docs/AGENT_HANDOFF.md
+@@ -2,6 +2,19 @@
+ 
+ Prepared November 30, 2026 for Hitansh Paliwal's Ubuntu VS Code Remote SSH agent.
+ 
++**Continuation status:** M0–M2 were subsequently completed in this checkout on
++November 30. See [the appended validation record](VALIDATION.md#november-30-m0m2-continuation)
++and [the publication protocol](WEIGHT_PUBLICATION.md). The original baseline
++description below is preserved as historical handoff context. Current M3
++verification passes in correctness-004 and pilot-002 after fixing a real
++terminal-accounting race and adding exact counter-regression checks; see the
++[current M3 validation record](VALIDATION.md#november-30-m3-revalidation-after-terminal-accounting-fix),
++[counter audit](../results/m3/counter-audit-001/verification.json), and
++[updated pilot report](../results/m3/pilot-002/report.md). The failed calibration
++campaign m4-calibration-002 is preserved; M4 requires fresh calibration on the
++corrected binary. M4–M6 gates remain open, and pipeline scheduling-performance
++benefit is not verified.
++
+ ## 1. Your task and first action
+ 
+ You are continuing an existing individual CSE 506 Operating Systems project. Work in:
+diff --git a/docs/NEXT_STEPS.md b/docs/NEXT_STEPS.md
+index b5a5045..200d899 100644
+--- a/docs/NEXT_STEPS.md
++++ b/docs/NEXT_STEPS.md
+@@ -1,35 +1,65 @@
+-# Implementation roadmap
++# Milestone status — November 30, 2026
+ 
+-## Milestone 0: the required callback demo
++The current milestone numbering and completion gates are in
++[AGENT_HANDOFF.md](AGENT_HANDOFF.md#9-milestones-derived-from-the-submitted-report).
++This status replaces the earlier roadmap numbering; it does not change the
++research contract or drop H1–H3.
+ 
+-- [x] `make check-kernel` confirms sched_ext + BTF.
+-- [x] Stock `scx_simple` runs in the guest.
+-- [x] `make bpf && make loader` succeeds against the matching Ubuntu 7.0 source.
+-- [x] BPF `bpos` attached; `state=enabled` and `ops=bpos`.
+-- [x] Benchmark worker threads enroll via `SCHED_EXT`.
+-- [x] Custom callback counters and trace captured, including a live VM screenshot.
++| Milestone | Status | Evidence or next gate |
++|---|---|---|
++| M0 — development baseline | Verified | Current builds, tests, 75/75 baseline and custom callback runs, clean detach; November 13 artifacts unchanged |
++| M1 — coherent publication | Verified | Shared map lock; kernel-consumed tuples; repeated stress, invalid/absent/expiry checks; retained failure-cleanup test |
++| M2 — CPU allocation | Verified | Three independent repetitions per series, equal → A → B → equal; original 5 percentage-point tolerance; runnable workers on one CPU |
++| M3 — comparable workload and observations | Not complete | Fixed operation-count replay, observation health/freshness, queue/runnable diagnostics, independent metric tests |
++| M4 — integrated comparisons | Not complete | Adaptive pipeline service response, calibrated static/frozen controls, Linux nice adapter, overhead matching |
++| M5 — controlled evaluation | Not started | Held-out paired runs after all correctness/measurement gates; whole-run uncertainty; H1–H3 and mechanism baseline |
++| M6 — final deliverables | Not started | At most five-page PDF and five-minute actual demo, user review, sharing and submission arrangements |
+ 
+-Verified November 13, 2026; see [the validation record](VALIDATION.md).
++See [VALIDATION.md](VALIDATION.md#november-30-m0m2-continuation) for exact results,
++raw traces, source archives, and limitations, and
++[WEIGHT_PUBLICATION.md](WEIGHT_PUBLICATION.md) for reproduction commands.
++No pipeline performance benefit has been established.
+ 
+-## Milestone 1: Rust policy pipeline
++## Next implementation: M3
+ 
+-- [x] Rust Cargo workspace with stage workers and bounded queues.
+-- [x] Predefined arrival traces and stage-cost cohorts.
+-- [x] Shared-memory snapshots and user-space 20ms policy.
+-- [x] Offline H1/H2 unit tests (`cargo test --workspace` passes all 9 workspace tests).
+-- [x] Dry-run CSV outputs and offline analysis scripts.
+-- [ ] Load/live-verify the BPF map writes in guest.
+-- [ ] Validate callback enqueue/dispatch and CPU share under weight steps.
++1. Save a workload manifest containing operation counts, intended relative
++   arrival times, request IDs, and cost cohorts. Replay exactly that manifest
++   across conditions; retain its hash and all intended arrivals on abort.
++2. Use phases at least 1.5 seconds apart, with enough time for response and
++   settled behavior. Keep arrival-phase origins for the primary metric; record
++   stage-local cohort transitions separately.
++3. Define observation validity at startup, idle, blocked output, restart,
++   terminal completion, and controller restart. A fresh publication timestamp
++   currently says nothing about telemetry health. A timer-only heartbeat is
++   insufficient. Audit shared-memory sequence ordering on ARM64 before relying
++   on whole-snapshot coherence.
++4. Add per-thread CPU service and runnable-delay diagnostics to the pipeline,
++   plus queue occupancy and blocked/runnable state. The independent M2 probe's
++   CPU-clock sampling can inform this work, but is not pipeline instrumentation.
++5. Test paused/killed observation sources while publication continues. Preserve
++   cost estimates only during demonstrably healthy idle/blocking observations;
++   unhealthy sources must lead to equal fallback.
++6. Add durable metric checks for carry-in/out, exact boundaries, missing IDs,
++   incomplete runs, direct clipped-area calculation, and full-drain identity.
++7. Run a diagnostic pilot demonstrating genuine runnable contention and queue
++   buildup, alongside a quiet control, before selecting evaluation workloads.
+ 
+-## Milestone 2: Experiments
++## Subsequent gates
+ 
+-- [ ] Static weights and cost+frozen downstream ablation, calibrated on separate traces.
+-- [ ] H3 Linux nice-based adapter that uses same Rust policy outputs.
+-- [ ] CPU runnable-delay and stage-local request cohort instrumentation.
+-- [ ] Match vCPU affinity across all baselines and confirm actual contention.
+-- [ ] Profile map syscalls, controller CPU cost, scheduler callbacks, instrumentation perturbation.
+-- [ ] Compare random paired runs with confidence intervals and preserve negative/inconclusive results.
++M4 must use the same replay manifest for every backend, implement a true static
++mode, and calibrate static weights and frozen downstream multipliers on separate
++workloads. Frozen remains cost-adaptive. The nice adapter must record requested
++and actual per-TID priorities; matching numbers does not guarantee matching CPU
++service. The controller now uses the verified publication API, but the full
++adaptive pipeline loop is still unverified.
+ 
+-## Optional H4
++M5 must freeze tuning before held-out evaluation, randomize paired condition
++order, treat whole runs as repetitions, and preserve failures and negative or
++inconclusive results. Measure controller, observation, map-update, diagnostics,
++and scheduler overhead; update latency from the stress harness alone is not a
++complete overhead assessment. Keep VM conclusions limited to the VM.
+ 
+-Only if overhead profiling shows value, prototype kernel-side weight calculations and compare to the Rust controller. This is not necessary for the course minimum.
++M6 retains the report, actual Zoom demo, attribution, review, access, and
++submission gates in the handoff. GitHub publication, instructor sharing, and
++submission require explicit user authorization. Optional H4 stays deferred
++unless measured userspace overhead justifies it after required work is secure.
+diff --git a/docs/SCHED_EXT.md b/docs/SCHED_EXT.md
+index 6fbcd95..4471986 100644
+--- a/docs/SCHED_EXT.md
++++ b/docs/SCHED_EXT.md
+@@ -6,6 +6,11 @@ November 13 with Ubuntu kernel **7.0.0-43-generic** and matching source package
+ 7.0's task-vtime setter. Other kernels are unverified.
+ See [the validation record and screenshot](VALIDATION.md).
+ 
++November 30 continuation: coherent publication and repeated CPU-allocation
++response are now verified. Use [the M1/M2 protocol and finite runners](WEIGHT_PUBLICATION.md)
++for the current 32-byte map ABI and raw evidence. The historical callback
++instructions below remain useful for a short attachment check.
++
+ After building, the finite automated check is:
+ 
+ ```bash
+@@ -101,8 +106,8 @@ No permission to the pin? Run under sudo (the Rust binaries were compiled as you
+ ## Caveats
+ 
+ - Partial switching (`SCX_OPS_SWITCH_PARTIAL`) enrolls only explicit `SCHED_EXT` threads. Fair-class tasks have higher class precedence. This requires controlled affinity; positive weights are not absolute CPU reservations.
+-- No proactive wakeup preemption is implemented. Initial slice is **1 ms**; this is an experimental parameter.
+-- The C BPF code includes task-local execution-time snapshots instead of charging full slices on voluntary yield. Verifier compatibility remains to be tested on the target kernel.
+-- Shared BPF map value updates with an `epoch` field are not claimed to provide a fully atomic multi-field read under every concurrent interleaving. For the production experiment, validate whole-vector consistency or adopt a double-buffer/sequence protocol.
++- No proactive wakeup preemption is implemented. Custom enqueue assigns **1 ms**; default paths can assign other slices, and actual execution can overrun the assigned slice. The November 30 trace measures both assigned slices and run durations.
++- Task-local execution-time and effective-weight snapshots passed the verifier and live allocation checks on the recorded kernel.
++- The current 32-byte weight slot uses `bpf_spin_lock` in BPF and `BPF_F_LOCK` for userspace updates/lookups. Epochs are identifiers. See the synchronization argument and observed stress results in [WEIGHT_PUBLICATION.md](WEIGHT_PUBLICATION.md).
+ - This is educational code, not a production CPU scheduler. `sched_ext` automatically falls back on errors, but faults can still harm latency while testing.
+ - Compare the stock v6.17 example: https://github.com/torvalds/linux/blob/v6.17/tools/sched_ext/scx_simple.bpf.c
+diff --git a/docs/VALIDATION.md b/docs/VALIDATION.md
+index 8121c05..be33d6d 100644
+--- a/docs/VALIDATION.md
++++ b/docs/VALIDATION.md
+@@ -86,10 +86,297 @@ scheduler or project pins, captures a baseline and custom run, and detaches on
+ exit. `scripts/milestone-status.sh` displays live state alongside the chosen
+ run's logs. The VM is left with its ordinary Linux scheduler.
+ 
+-## Still unverified
++## Still unverified as of November 13
+ 
+ Live controller map publishing, CPU-share response to weight steps, H1/H2
+ performance hypotheses, overhead, and the H3 `nice` adapter remain future work.
+ Other kernels and architectures have not been runtime-validated. The original
+ November 12 artifact was uncompiled; this record supersedes that initial status
+ for the verified VM only.
++
++## November 30 M0–M2 continuation
++
++**M0, M1, and M2 passed on the recorded VM.** The current checkout implements
++coherent live publication and demonstrates reproducible weight-to-CPU-service
++response. This is mechanism validation with independent busy workers, not an
++adaptive pipeline performance result. M3–M6 remain open.
++
++The clean starting revision was `b806fcc` (`main`); its implementation ancestry
++remains `b2959cd`. Work continued locally on `dev/coherent-weight-publication`.
++Uncommitted run sources are identified by each run's `source.diff`,
++`source-sha256.json`, and `source.tar.gz`; binaries have separate SHA-256 lists.
++The final [source audit](../results/weight-step/run-final/source-audit.json)
++confirms that compiled sources, the analyzer, and binaries still match those
++tested, and that all November 13 evidence is unchanged. Documentation was
++updated afterward. Process-list connection-token arguments were redacted from
++environment logs; the runner now records executable names without arguments.
++The original runner is retained in each source archive. Measurement CSVs are unchanged.
++Nothing was pushed or shared externally.
++
++### M0: recovered development baseline
++
++The current host matches the recorded ARM64, six-vCPU VM, kernel
++`7.0.0-43-generic`, matching source symlink, Rust/Cargo 1.100.0,
++Clang/LLD 21.1.8, and bpftool 7.7.0. Allowed CPUs were 0–5. Initial worktree
++was clean, sched_ext disabled, and no project processes were running.
++Root access was initially unavailable; the user enabled noninteractive sudo
++for the two finite Python validation runners before privileged work proceeded.
++
++- [M0 receipt](../results/m0/20261130T082307Z/verification.json),
++  [commands](../results/m0/20261130T082307Z/commands.json), and
++  [environment](../results/m0/20261130T082307Z/environment.json).
++- All nine original tests, workspace release build, BPF build, and loader build
++  passed before implementation changes.
++- The [fresh original callback run](../results/m0/20261130T082307Z/callback/verification.json)
++  completed 75 unique IDs under each scheduler, with three registered workers,
++  3 enqueue and 232 running callbacks. Loader exit was 0, scheduler disabled,
++  and both project pins absent afterward.
++- This still uses independent work calibration and an underloaded pipeline.
++  Its latency numbers are not a controlled scheduler comparison.
++
++### M1: publication and failure checks
++
++The map is now a 32-byte array value with a BTF spin lock, presence flag, and
++24-byte epoch/weight/time payload. Userspace uses `BPF_F_LOCK`; BPF snapshots
++all fields under the same lock. See [the protocol and synchronization argument](WEIGHT_PUBLICATION.md).
++All three weights must satisfy bounds and sum to 3000. The controller uses
++this publisher API; its full adaptive pipeline flow is not yet verified.
++
++| Publication run | Alternating stress writes | All kernel execution records | Mixed tuples / dropped records | Result |
++|---|---:|---:|---|---|
++| [run-001](../results/m1/run-001/verification.json) | 25,857 | 6,306 | 0 / 0 | Pass |
++| [run-002](../results/m1/run-002/verification.json) | 19,283 | 5,857 | 0 / 0 | Pass |
++| [final build](../results/m1/run-final/verification.json) | 26,332 | 6,119 | 0 / 0 | Pass |
++
++Every consumed tuple is checked against the exact epoch, vector, timestamp,
++and presence flag published by userspace. Both unequal vectors were consumed
++by all three stages. Invalid low/high weights, bad sums, zero/future/stale
++publication times, absent publication, missing TID registrations, and invalid
++stage indices all selected equal fallback in their measured windows. Valid
++boundary weights `[2700,150,150]` were accepted. A missing array element itself
++is structurally impossible; explicit withdrawal tests missing publication.
++
++In the final run, the first stale read after a single unequal publication was
++at **250.291 ms**. Expiry is evaluated on reads, with the saved weight retained
++for each execution until stopping; this does not establish timer-driven expiry
++without callbacks or healthy observation data.
++
++The loader now guards owned pins across error paths and handles SIGINT/SIGTERM.
++A deliberately interrupted run is preserved as a **failed workload receipt**, not
++silently excluded: [raw interrupted run](../results/m1/cleanup-interrupt-001/verification.json).
++The [fault-check receipt](../results/m1/cleanup-interrupt-001/fault-check.json)
++confirms expected failure, loader exit 0, disabled scheduler, no forced kills,
++and no pins after cleanup.
++
++### M2: measured CPU allocation
++
++The independent Rust `weight-probe` uses three busy workers on guest CPU 1;
++publisher, loader, and monitor run on CPU 0. There are no pipeline queues.
++CPU service comes from each worker's POSIX thread CPU clock, sampled around
++20 ms from the monitor. Workers do not log, sleep, or sample inside their loops.
++
++Settings were written before each series: three repetitions, five seconds per
++phase, first second excluded, five-percentage-point absolute tolerance, and
++at least 80% aggregate guest-CPU utilization in each settled interval. A
++separate 1.5-second phase publishes unequal weights once and checks expiry.
++Every trial has its own loader and worker lifetime. No tolerance was loosened.
++
++Final series, measured **A / B / C CPU share (%)**:
++
++| Repetition | Equal before | Favor A | Favor B | Equal after |
++|---|---|---|---|---|
++| 1 | 33.35 / 33.33 / 33.32 | 49.69 / 25.17 / 25.14 | 25.00 / 50.00 / 25.00 | 33.30 / 33.33 / 33.38 |
++| 2 | 33.33 / 33.34 / 33.33 | 49.75 / 25.12 / 25.13 | 25.27 / 49.48 / 25.25 | 33.38 / 33.44 / 33.18 |
++| 3 | 33.34 / 33.31 / 33.35 | 49.58 / 25.18 / 25.24 | 25.07 / 49.82 / 25.11 | 33.19 / 33.38 / 33.44 |
++
++Targets were 33⅓% each, 50/25/25%, 25/50/25%, and 33⅓% each.
++The worst absolute error was **0.518 percentage points**. All sampled settled
++workers were runnable, on the designated CPU, and under policy 7; corresponding
++kernel stopping events remained runnable. Attachment held throughout. There
++were no trace drops or storage failures. All three trials exited and detached
++cleanly. First stale reads in their expiry phases were at **250.265, 250.748,
++and 250.303 ms**, with equal fallback afterward for every stage.
++
++The earlier [three-repetition series](../results/weight-step/run-001/verification.json)
++also passed; its worst error was 0.894 percentage points. It is retained with
++its own source archive. Final-build trials repeated the same criteria after
++map-type validation and cleanup/lint changes; neither series was selected by
++performance outcome.
++
++- [Final protocol](../results/weight-step/run-final/protocol.json),
++  [pass/fail and cleanup receipt](../results/weight-step/run-final/verification.json),
++  and [settled share CSV](../results/weight-step/run-final/settled-shares.csv).
++- [Time-series plot](../results/weight-step/run-final/cpu-allocation.png)
++  uses 250 ms CPU-time bins for display. Receipt calculations use the full
++  four-second settled interval and interpolation between ~20 ms raw samples.
++- Each `trial-*` directory contains `publications.csv`, `kernel.csv`,
++  `cpu_samples.csv`, `workers.csv`, `phases.csv`, `state.jsonl`, logs,
++  `analysis.json`, and `verification.json`.
++- [Regenerated analysis](../results/weight-step/run-final/reanalysis.json)
++  and [plot environment](../results/weight-step/run-final/plot-requirements.txt).
++
++The dispatch trace distinguishes custom-enqueue runs from executions with no
++preceding custom enqueue. In the final series, custom runs were assigned
++1 ms, but median actual durations were about **1.994 ms**. Other executions
++included 20 ms assigned slices and carried-over slices. Runtime charging uses
++observed elapsed duration; neither callback counts nor assigned slices alone
++establish actual runtime. No inference is made about every kernel idle path.
++
++### Validation scope and next gates
++
++The final [build/check logs](../results/m1/build-final/commands.json) record
++10 passing Rust tests, 6 passing Python evidence-analysis tests, workspace and
++loader Clippy with warnings denied, and release/BPF/loader builds. Analysis
++regressions deliberately corrupt a tuple, remove an event or phase, and change
++an effective weight; each is rejected. Earlier lint failures are retained under
++`results/m1/build-001` and `build-002`; they were corrected before the final series.
++
++Implemented and verified here: publication coherence, defensive fallback,
++independent-worker allocation response, and ordinary/fault-run cleanup on this
++specific VM. Implemented but not validated end-to-end: the adaptive controller's
++use of the new publisher in the full pipeline.
++
++Still required by M3–M6: fixed-work replay and manifest identity, ARM64 telemetry
++snapshot audit, observation-health fault injection, pipeline runnable/queue
++instrumentation, metric completeness tests, calibrated static/frozen controls,
++Linux nice adapter, overhead assessment, paired H1–H3 evaluation, final report,
++and actual demo with user review. A fresh map timestamp remains insufficient
++proof of healthy observations. VM interference and enabled diagnostics limit
++generalization; these results do not demonstrate throughput or latency benefit.
++
++## November 30: M3 replay and observation validation
++
++Fixed-work replay, observation-health faults, lifecycle behavior, finite-trace
++metrics and diagnostic workload regimes were verified on the ARM64 VM. The
++[correctness suite](../results/m3/correctness-002/verification.json) passed all
++nine cases, and the [pilot suite](../results/m3/pilot-001/verification.json)
++passed all three regimes. Both preserve source archives, binary/source hashes,
++commands, exits and raw CSV evidence; binaries were unchanged during execution.
++These suites use a dry controller under Linux. M4 integration and M5–M6
++evaluation/report/demo gates remain open in this record.
++
++The manifest fixes every intended arrival and per-request stage operation
++count, with equal total work across rotating cohorts. The replay pair consumed
++the same SHA-256 manifest and each drained all 270 requests. Five-second phases
++in the pilot support nonoverlapping 1.5-second transition windows. The analyzer
++checks full coverage against the manifest, clips every request lifetime at
++window boundaries using integer nanoseconds, and verifies the full-drain
++identity against an independent event sweep. The [23-test
++log](../results/m3/python-validation-001/tests.log) includes a third midpoint
++occupancy calculation, carry-in/out, exact boundaries, hash/work/schedule
++changes, duplicates, unknown IDs, missing requests and truncated prefixes.
++
++Fresh observation evidence retains learned costs during idle periods even
++when computation samples exceed the 250 ms observation TTL. Output-blocked
++workers remain valid observations. Freezing the observer while its timer
++continues, stopping the whole source with SIGSTOP, killing the source, replacing
++its shared-memory inode and restarting the controller all exercised explicit
++fallback or cold-start behavior. The first due equal-weight ticks were
++6.89 ms after observer expiry, and 7.42 / 8.34 / 5.21 ms after the
++pause / kill / restart fault deadlines; every due tick was equal and within
++the prespecified 20 ms cadence gate. Normal runs required a terminal
++acknowledgement after controller cleanup. All owned processes and mappings were
++cleaned up without forced kills.
++
++Both killed-source journals retained all 240 scheduled arrivals, with only
++three and two completions respectively. They remain explicitly **incomplete**,
++with null primary and secondary performance summaries. A passing fault check
++does not make an aborted workload a successful performance run.
++
++The first attempt,
++[correctness-001](../results/m3/correctness-001/verification.json), remains a
++failed suite receipt: its source-restart assertion incorrectly required the
++first nonzero-identity row to be `generation_reset`, rejecting an earlier
++equal-weight `observation_unhealthy` startup row. The corrected assertion
++requires an explicit reset before any healthy output and equal weights on
++every preceding row; regression tests cover both valid startup and premature
++adaptive output. The complete suite was rerun after this correction rather
++than relabeling the first receipt.
++
++The [telemetry protocol review](TELEMETRY.md) documents its ARM64 assumptions
++and ordering argument. Telemetry ABI 3 uses aligned atomic payload and sequence fields with SeqCst
++ordering and one serialized writer. Equal even sequence reads surround all
++payload reads; the ordering argument assumes no 64-bit sequence wrap. The
++[native Rust tests](../results/m3/build-001/tests.log) include concurrent
++correlated-payload reads and mapped-inode replacement. Separate producer and
++controller processes additionally join the exact observation timestamp and
++run identity, three-stage frame consistency, queue/held state and cost sample
++ages (at most 2 ns formatting tolerance). All intact-source joins passed.
++Missing or partial producer groups are explicit failures; aborted-source join
++reports are retained without treating missing evidence as a pass. The
++producer log omits the snapshot's completed counter, so this join does not
++infer it from stage-C computation counts.
++
++The [pilot report](../results/m3/pilot-001/report.md) identifies queue-free
++lower load at 40 requests/s, greater runnable competition at 105 requests/s,
++and sustained queue buildup at 160 requests/s, all with 400,000 operations per
++nominal millisecond and five-second phases. At least two workers were observed
++in OS state R in 23.3% / 61.9% / 85.9% of snapshots; full queues appeared in
++0 / 0 / 95.5%. All workers received CPU service and actual schedstat
++runnable-delay counters advanced. `kernel.sched_schedstats` remained zero;
++its value alone does not determine whether sched_info run-delay accounting is
++available. Sampled queue dwell and finite VM observations do not establish
++continuous runnable states, proportional CPU reservations, or a scheduling
++performance benefit.
++
++## November 30: M3 revalidation after terminal-accounting fix
++
++The current M3 evidence is
++[correctness-004](../results/m3/correctness-004/verification.json), which passed
++all nine cases, and [pilot-002](../results/m3/pilot-002/verification.json), which
++passed all three regimes. Both ran the corrected benchmark with unchanged
++benchmark/controller hashes and clean owned-resource teardown. Earlier suites
++above remain historical results for their recorded source snapshots.
++
++Calibration campaign
++[m4-calibration-002](../results/m4-calibration-002/plan.json) stopped at
++`b02-quiet-static-1` after a genuine CPU-accounting regression. A worker sampled
++its final `/proc` accounting outside the authoritative state mutex. The observer
++could then publish a newer counter before the worker acquired the mutex and
++overwrote it with the older terminal sample. Stage C's recorded CPU counter
++fell by **19,417 ns**. The fix moves that terminal accounting read inside the
++same mutex used by the observer. The failed campaign is preserved and cannot
++be used to select calibrated constants; a fresh M4 calibration on the corrected
++binary remains pending.
++
++The [counter audit](../results/m3/counter-audit-001/verification.json) rechecks
++`cpu_ns`, `runnable_delay_ns`, `count`, and `compute_cpu_ns` per generation and
++stage. It detects that exact 19,417 ns negative control, while all intact sources
++from correctness-003 pass. The subsequent complete correctness-004 and
++pilot-002 suites include this as a normal gate, with **no clamping or numerical
++tolerance**. They record no counter decreases. A new source generation may
++reset its own counters; a terminal observation in the same generation may not.
++
++[Correctness-003](../results/m3/correctness-003/verification.json) remains a
++failed receipt for a separate validation-predicate error. Its killed source
++already produced equal, unhealthy fallback 9.481 ms after the fault, but the
++test ignored that early response and rejected the first post-TTL tick because
++it occurred 20.116 ms after the TTL boundary. The corrected source-fault gate
++requires the first equal/unhealthy response after the fault by
++`fault + 250 ms + 20 ms`, and requires **every** row at or after `fault + 250 ms`
++to remain equal/unhealthy until the planned recovery. Early identity-based
++fallback therefore counts; stale adaptive output still fails. No numeric
++threshold was relaxed. Frozen-observer expiry remains anchored to its last
++fresh observation, so startup fallback cannot satisfy that test. Regression
++tests cover early fallback, a response beyond the bound, and adaptive or falsely
++healthy output at the deadline.
++
++In correctness-004, observer-freeze fallback occurred 3.426 ms after expiry.
++Source pause / kill / restart first fallback responses were
++11.301 / 11.564 / 15.696 ms after the fault; every due row was equal/unhealthy.
++The maximum recorded tick gap reached **34.749 ms** in this VM. Nominal 20 ms
++control cadence is not a hard scheduling guarantee; cadence is reported
++separately from the measured fallback response. Terminal acknowledgement,
++restart/cold-start behavior, full intended-arrival preservation on aborts and
++cross-process snapshot checks also passed the complete rerun.
++
++The [updated pilot report](../results/m3/pilot-002/report.md) preserves the same
++400,000-operation unit, 40 / 105 / 160 requests/s and five-second phases. At
++least two workers were OS-R in 23.8% / 62.0% / 85.3% of snapshots. Full queues
++appeared in 0 / 2.5% / 95.8%, and output blocking in 0 / 0 / 361 frames. Thus
++the latest contended run occasionally fills its ingress queue; only the quiet
++run is entirely queue-free. All requests drained, all worker CPU and runnable
++delay counters advanced, and 29,004 cumulative-counter comparisons showed no
++regression. These results close current M3 verification on this VM. M4's new
++calibration and the M5–M6 performance, final-report and demonstration gates
++remain open; the pilot does not establish an adaptive-policy benefit.

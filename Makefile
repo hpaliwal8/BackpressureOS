@@ -5,6 +5,7 @@ build:
 	cargo build --release --workspace
 test:
 	cargo test --workspace
+	python3 -m unittest discover -s scripts -p 'test_*.py'
 fmt:
 	cargo fmt --all
 	(cd crates/bpos-loader && cargo fmt)
