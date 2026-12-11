@@ -1,0 +1,62 @@
+[
+  {
+    "command": [
+      "/usr/bin/sudo",
+      "-n",
+      "/usr/bin/python3",
+      "/home/vboxuser/BackpressureOS/scripts/weight_step.py",
+      "--suite",
+      "steps",
+      "--output",
+      "/home/vboxuser/BackpressureOS/results/correctness-fixes-20261204-9SHfML/lock-blocked-m2"
+    ],
+    "rc": 1,
+    "stdout": "",
+    "stderr": "Traceback (most recent call last):\n  File \"/home/vboxuser/BackpressureOS/scripts/weight_step.py\", line 51, in validation_lock\n    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nBlockingIOError: [Errno 11] Resource temporarily unavailable\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"/home/vboxuser/BackpressureOS/scripts/weight_step.py\", line 238, in <module>\n    sys.exit(main())\n             ~~~~^^\n  File \"/home/vboxuser/BackpressureOS/scripts/weight_step.py\", line 194, in main\n    with validation_lock(attach=True):\n         ~~~~~~~~~~~~~~~^^^^^^^^^^^^^\n  File \"/usr/lib/python3.14/contextlib.py\", line 141, in __enter__\n    return next(self.gen)\n  File \"/home/vboxuser/BackpressureOS/scripts/weight_step.py\", line 53, in validation_lock\n    raise BlockingIOError(f'another validation run holds {path}') from error\nBlockingIOError: another validation run holds /tmp/bpos-userspace-validation-1000.lock\n",
+    "no_output_created": true,
+    "scheduler": {
+      "state": "disabled",
+      "ops": null
+    }
+  },
+  {
+    "command": [
+      "/usr/bin/python3",
+      "scripts/validate_pipeline.py",
+      "--suite",
+      "correctness",
+      "--cases",
+      "replay_a",
+      "--output",
+      "/home/vboxuser/BackpressureOS/results/correctness-fixes-20261204-9SHfML/lock-blocked-m3"
+    ],
+    "rc": 1,
+    "stdout": "",
+    "stderr": "Traceback (most recent call last):\n  File \"/home/vboxuser/BackpressureOS/scripts/weight_step.py\", line 51, in validation_lock\n    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nBlockingIOError: [Errno 11] Resource temporarily unavailable\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"/home/vboxuser/BackpressureOS/scripts/validate_pipeline.py\", line 689, in <module>\n    raise SystemExit(main())\n                     ~~~~^^\n  File \"/home/vboxuser/BackpressureOS/scripts/validate_pipeline.py\", line 635, in main\n    with validation_lock():\n         ~~~~~~~~~~~~~~~^^\n  File \"/usr/lib/python3.14/contextlib.py\", line 141, in __enter__\n    return next(self.gen)\n  File \"/home/vboxuser/BackpressureOS/scripts/weight_step.py\", line 53, in validation_lock\n    raise BlockingIOError(f'another validation run holds {path}') from error\nBlockingIOError: another validation run holds /tmp/bpos-userspace-validation-1000.lock\n",
+    "no_output_created": true,
+    "scheduler": {
+      "state": "disabled",
+      "ops": null
+    }
+  },
+  {
+    "command": [
+      "/usr/bin/python3",
+      "scripts/run_pipeline.py",
+      "--mode",
+      "linux",
+      "--manifest",
+      "results/demo/demo-manifest-001.csv",
+      "--output",
+      "/home/vboxuser/BackpressureOS/results/correctness-fixes-20261204-9SHfML/lock-blocked-linux"
+    ],
+    "rc": 1,
+    "stdout": "",
+    "stderr": "Traceback (most recent call last):\n  File \"/home/vboxuser/BackpressureOS/scripts/weight_step.py\", line 51, in validation_lock\n    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nBlockingIOError: [Errno 11] Resource temporarily unavailable\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"/home/vboxuser/BackpressureOS/scripts/run_pipeline.py\", line 235, in <module>\n    if __name__=='__main__':sys.exit(main())\n                                     ~~~~^^\n  File \"/home/vboxuser/BackpressureOS/scripts/run_pipeline.py\", line 231, in main\n    with validation_lock(attach=os.geteuid()==0):\n         ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.14/contextlib.py\", line 141, in __enter__\n    return next(self.gen)\n  File \"/home/vboxuser/BackpressureOS/scripts/weight_step.py\", line 53, in validation_lock\n    raise BlockingIOError(f'another validation run holds {path}') from error\nBlockingIOError: another validation run holds /tmp/bpos-userspace-validation-1000.lock\n",
+    "no_output_created": true,
+    "scheduler": {
+      "state": "disabled",
+      "ops": null
+    }
+  }
+]

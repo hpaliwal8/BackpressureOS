@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 import sys
 
-from analyze_integration import frames_from_rows, read_rows
+from analyze_integration import frames_from_rows, read_rows, stage_event_matches
 
 BIN_NS = 200_000_000
 STAGES = ('A','B','C')
@@ -100,30 +100,32 @@ def build_data(run):
                      'runnable_observation_coverage_fraction':coverage/(stop-start),
                      'sampled_two_or_more_runnable_fraction':concurrent/coverage if coverage==stop-start else None})
     phases = {}
+    finished = {int(row['id']):int(row['finished_ns']) for row in completions}
     for row in arrivals:
         phase = int(row['phase'])
-        phases.setdefault(phase,{'phase':phase,'first_request_id':int(row['id']),
-                                 'intended_ns':int(row['intended_ns'])})
+        phases.setdefault(phase,row)
     lags = []
     for stage in range(3):
-        seen = set()
-        for row in read_rows(run/f'requests.stage-{stage}.csv'):
+        events = read_rows(run/f'requests.stage-{stage}.csv')
+        if [int(row['phase']) for row in events] != list(phases):
+            raise ValueError('incomplete or out-of-order stage cohort sequence')
+        for row in events:
             phase,observed = int(row['phase']),int(row['observed_ns'])
-            if int(row['stage'])!=stage or phase in seen or phase not in phases:
-                raise ValueError('invalid or duplicate stage-local cohort transition')
-            seen.add(phase)
             offered = phases[phase]
-            if int(row['id'])!=offered['first_request_id'] or observed<offered['intended_ns']:
+            if not stage_event_matches(row,stage,offered,finished):
                 raise ValueError('stage transition does not match first intended request of its phase')
+            intended = int(offered['intended_ns'])
             lags.append({'stage':STAGES[stage],'phase':phase,'first_request_id':int(row['id']),
-                         'intended_ns':offered['intended_ns'],'observed_ns':observed,
-                         'offered_s':(offered['intended_ns']-origin)/1e9,
+                         'intended_ns':intended,'observed_ns':observed,
+                         'offered_s':(intended-origin)/1e9,
                          'observed_s':(observed-origin)/1e9,
-                         'lag_ms':(observed-offered['intended_ns'])/1e6})
+                         'lag_ms':(observed-intended)/1e6})
     if not lags:
         raise ValueError('no recorded stage-local cohort observations')
     return {'receipt':receipt,'origin_ns':origin,'end_ns':end,'frames':frames,
-            'healthy':healthy,'controls':controls,'bins':bins,'phases':list(phases.values()),
+            'healthy':healthy,'controls':controls,'bins':bins,
+            'phases':[{'phase':phase,'first_request_id':int(row['id']),'intended_ns':int(row['intended_ns'])}
+                      for phase,row in phases.items()],
             'stage_cohort_lags':lags,'input_sha256':{name:digest(run/name) for name in inputs}}
 
 

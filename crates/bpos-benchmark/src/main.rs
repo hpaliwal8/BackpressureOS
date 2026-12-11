@@ -2,8 +2,8 @@
 use bpos_ipc::{
     gettid, mono_ns, parse_cpus, pin_current_thread, process_identity, set_sched_ext,
     thread_cpu_ns, thread_observation, BpfMapFile, Snapshot, StageEntry, TelemetryMap,
-    MAX_CONTROLLER_INTERVAL_MS, MAX_OBSERVER_INTERVAL_MS, TASKS_PATH, TELEMETRY_PATH,
-    WORKER_FINISHED,
+    ThreadObservation, MAX_CONTROLLER_INTERVAL_MS, MAX_OBSERVER_INTERVAL_MS, TASKS_PATH,
+    TELEMETRY_PATH, WORKER_FINISHED,
 };
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -35,6 +35,7 @@ struct Config {
     telemetry: PathBuf,
     freeze_after_ms: Option<u64>,
     observer_ms: u64,
+    observer_read_under_lock: bool,
     require_controller: bool,
 }
 fn config() -> io::Result<Config> {
@@ -53,13 +54,14 @@ fn config() -> io::Result<Config> {
         telemetry: TELEMETRY_PATH.into(),
         freeze_after_ms: None,
         observer_ms: 20,
+        observer_read_under_lock: false,
         require_controller: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--help" => {
-                println!("bpos-benchmark --manifest FILE --csv FILE --telemetry /dev/shm/UNIQUE [--worker-cpus 1] [--generator-cpu 0] [--capacity 8] [--delay-ms 1500] [--sched-ext] [--require-controller] [--observer-freeze-after-ms N] [--observer-ms 20]; synthetic fallback: --jobs N --phase-jobs N --rate R --ops-per-ms N; --calibrate prints operations per nominal ms");
+                println!("bpos-benchmark --manifest FILE --csv FILE --telemetry /dev/shm/UNIQUE [--worker-cpus 1] [--generator-cpu 0] [--capacity 8] [--delay-ms 1500] [--sched-ext] [--require-controller] [--observer-freeze-after-ms N] [--observer-ms 20] [--observer-read-under-lock]; synthetic fallback: --jobs N --phase-jobs N --rate R --ops-per-ms N; --calibrate prints operations per nominal ms");
                 std::process::exit(0);
             }
             "--sched-ext" => {
@@ -68,6 +70,10 @@ fn config() -> io::Result<Config> {
             }
             "--require-controller" => {
                 c.require_controller = true;
+                continue;
+            }
+            "--observer-read-under-lock" => {
+                c.observer_read_under_lock = true;
                 continue;
             }
             "--calibrate" => {
@@ -154,9 +160,10 @@ fn parse_manifest(text: &str) -> io::Result<Vec<Request>> {
         text
     };
     let mut lines = text.lines();
-    if !lines.next().is_some_and(|line| {
-        line.split(',').map(manifest_field).eq(MANIFEST_FIELDS)
-    }) {
+    if !lines
+        .next()
+        .is_some_and(|line| line.split(',').map(manifest_field).eq(MANIFEST_FIELDS))
+    {
         return Err(invalid("manifest header/schema mismatch"));
     }
     let mut out: Vec<Request> = Vec::new();
@@ -174,7 +181,9 @@ fn parse_manifest(text: &str) -> io::Result<Vec<Request>> {
             .collect::<Result<_, _>>()?;
         if v.len() != MANIFEST_FIELDS.len()
             || v[0] != out.len() as u64
-            || v[3..].iter().any(|&n| !(1..=MAX_STAGE_ITERATIONS).contains(&n))
+            || v[3..]
+                .iter()
+                .any(|&n| !(1..=MAX_STAGE_ITERATIONS).contains(&n))
         {
             return Err(invalid("invalid manifest row"));
         }
@@ -364,8 +373,8 @@ fn worker(
         }
         {
             let mut s = p.state.lock().unwrap();
-            // Serialize the terminal OS sample with observer reads. Sampling
-            // before this lock can overwrite a newer observer CPU counter.
+            // Commit the final counters and finished state together. An
+            // in-flight observer discards its OS reading for a finished stage.
             let obs = thread_observation(std::process::id(), tid)?;
             s.snapshot.worker_state[stage] = WORKER_FINISHED;
             s.snapshot.worker_cpu_ns[stage] = obs.cpu_ns;
@@ -396,6 +405,99 @@ fn output(path: PathBuf, header: &str) -> io::Result<File> {
     writeln!(f, "{header}")?;
     Ok(f)
 }
+
+fn read_workers(source: &Snapshot) -> [Option<ThreadObservation>; 3] {
+    std::array::from_fn(|i| {
+        let tid = source.worker_tids[i];
+        if tid == 0 || source.worker_state[i] == WORKER_FINISHED {
+            return None;
+        }
+        thread_observation(source.source_pid, tid)
+            .ok()
+            .filter(|sample| sample.start_ticks == source.worker_start_ticks[i])
+    })
+}
+
+fn merge_worker_readings(
+    snapshot: &mut Snapshot,
+    source: &Snapshot,
+    readings: [Option<ThreadObservation>; 3],
+    runtime_policy: &mut [i32; 3],
+    actual_cpu: &mut [i32; 3],
+) -> Option<bool> {
+    // A registration during /proc I/O belongs to the next observation.
+    if snapshot.worker_tids != source.worker_tids
+        || snapshot.worker_start_ticks != source.worker_start_ticks
+    {
+        return None;
+    }
+    let mut healthy = true;
+    for (i, reading) in readings.into_iter().enumerate() {
+        if snapshot.worker_state[i] == WORKER_FINISHED {
+            continue;
+        }
+        if let Some(sample) = reading {
+            snapshot.worker_cpu_ns[i] = sample.cpu_ns;
+            snapshot.runnable_delay_ns[i] = sample.runnable_delay_ns;
+            snapshot.os_state[i] = sample.state.into();
+            runtime_policy[i] = sample.policy;
+            actual_cpu[i] = sample.cpu;
+            healthy &= matches!(sample.state, b'R' | b'S' | b'D');
+        } else {
+            healthy = false;
+        }
+    }
+    Some(healthy)
+}
+
+struct Observation {
+    snapshot: Snapshot,
+    duration_ns: u64,
+    lock_hold_ns: u64,
+}
+
+fn sample_pipeline(
+    p: &Pipeline,
+    map: &TelemetryMap,
+    c: &Config,
+    runtime_policy: &mut [i32; 3],
+    actual_cpu: &mut [i32; 3],
+    sample_start: u64,
+) -> Option<Observation> {
+    let mut state = p.state.try_lock().ok()?;
+    let mut acquired = mono_ns();
+    let source = state.snapshot;
+    let mut prior_hold = 0;
+    let readings = if c.observer_read_under_lock {
+        read_workers(&source)
+    } else {
+        prior_hold = mono_ns() - acquired;
+        drop(state);
+        let readings = read_workers(&source);
+        state = p.state.lock().expect("pipeline poisoned");
+        acquired = mono_ns();
+        readings
+    };
+    let healthy = merge_worker_readings(
+        &mut state.snapshot,
+        &source,
+        readings,
+        runtime_policy,
+        actual_cpu,
+    )?;
+    let duration_ns = mono_ns() - sample_start;
+    state.snapshot.healthy = healthy && duration_ns <= c.observer_ms * 1_000_000;
+    state.snapshot.observed_mono_ns = sample_start;
+    let snapshot = state.snapshot;
+    map.publish(&snapshot);
+    let lock_hold_ns = prior_hold + (mono_ns() - acquired);
+    drop(state);
+    Some(Observation {
+        snapshot,
+        duration_ns,
+        lock_hold_ns,
+    })
+}
 fn observe(
     p: Arc<Pipeline>,
     map: Arc<TelemetryMap>,
@@ -420,46 +522,22 @@ fn observe(
             .is_some_and(|ms| mono_ns() - started >= ms * 1_000_000);
         if !frozen {
             let sample_start = mono_ns();
-            if let Ok(mut state) = p.state.try_lock() {
-                let mut healthy = true;
-                for i in 0..3 {
-                    if state.snapshot.worker_state[i] == WORKER_FINISHED {
-                        continue;
-                    }
-                    let tid = state.snapshot.worker_tids[i];
-                    match thread_observation(std::process::id(), tid) {
-                        Ok(o)
-                            if tid != 0
-                                && o.start_ticks == state.snapshot.worker_start_ticks[i] =>
-                        {
-                            state.snapshot.worker_cpu_ns[i] = o.cpu_ns;
-                            state.snapshot.runnable_delay_ns[i] = o.runnable_delay_ns;
-                            state.snapshot.os_state[i] = o.state as u32;
-                            runtime_policy[i] = o.policy;
-                            actual_cpu[i] = o.cpu;
-                            if !matches!(o.state, b'R' | b'S' | b'D') {
-                                healthy = false;
-                            }
-                        }
-                        _ => healthy = false,
-                    }
-                }
-                let now = mono_ns();
-                let observation_duration_ns = now - sample_start;
-                healthy &= observation_duration_ns <= c.observer_ms * 1_000_000;
-                state.snapshot.observed_mono_ns = sample_start;
-                state.snapshot.healthy = healthy;
-                let snap = state.snapshot;
-                map.publish(&snap);
+            if let Some(observation) = sample_pipeline(
+                &p,
+                &map,
+                &c,
+                &mut runtime_policy,
+                &mut actual_cpu,
+                sample_start,
+            ) {
+                let snap = observation.snapshot;
                 samples += 1;
-                // The single state lock protects queues, counters, and state transitions.
-                drop(state);
                 for i in 0..3 {
                     writeln!(
                         log,
-                        "{sample_start},{},{},{},{i},{},{},{},{},{},{},{},{},{},{},{},{observation_duration_ns},{},{},{}",
+                        "{sample_start},{},{},{},{i},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                         snap.run_id,
-                        u32::from(healthy),
+                        u32::from(snap.healthy),
                         u32::from(snap.done),
                         snap.queued[i],
                         snap.held[i],
@@ -472,9 +550,11 @@ fn observe(
                         snap.compute_cpu_ns[i],
                         snap.stage_phase[i],
                         snap.last_sample_ns[i],
+                        observation.duration_ns,
                         runtime_policy[i],
                         actual_cpu[i],
-                        snap.worker_start_ticks[i]
+                        snap.worker_start_ticks[i],
+                        observation.lock_hold_ns
                     )?;
                 }
             }
@@ -578,7 +658,7 @@ fn run() -> io::Result<()> {
     )?;
     let completions = output(c.csv.with_extension("completions.csv"), "id,finished_ns")?;
     completions.sync_data()?;
-    let obslog=output(c.csv.with_extension("observations.csv"),"time_ns,run_id,healthy,done,stage,queued,held,worker_state,os_state,tid,cpu_ns,runnable_delay_ns,count,compute_cpu_ns,phase,last_sample_ns,observation_duration_ns,runtime_policy,actual_cpu,start_ticks")?;
+    let obslog=output(c.csv.with_extension("observations.csv"),"time_ns,run_id,healthy,done,stage,queued,held,worker_state,os_state,tid,cpu_ns,runnable_delay_ns,count,compute_cpu_ns,phase,last_sample_ns,observation_duration_ns,runtime_policy,actual_cpu,start_ticks,observer_lock_hold_ns")?;
     let mut final_csv = output(
         c.csv.clone(),
         "id,phase,intended_ns,finished_ns,latency_ms,iterations_a,iterations_b,iterations_c",
@@ -721,6 +801,53 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_in_flight_cannot_overwrite_finished_or_replaced_workers() {
+        let source = Snapshot {
+            worker_tids: [10, 11, 12],
+            worker_start_ticks: [1; 3],
+            worker_state: [2; 3],
+            ..Snapshot::default()
+        };
+        let mut snapshot = source;
+        snapshot.worker_state[0] = WORKER_FINISHED;
+        snapshot.worker_cpu_ns[0] = 500;
+        snapshot.runnable_delay_ns[0] = 300;
+        snapshot.os_state[0] = b'X'.into();
+        let reading = Some(ThreadObservation {
+            state: b'R',
+            start_ticks: 1,
+            cpu_ns: 100,
+            runnable_delay_ns: 50,
+            cpu: 1,
+            policy: 7,
+        });
+        let mut policy = [7; 3];
+        let mut cpu = [1; 3];
+        assert_eq!(
+            merge_worker_readings(&mut snapshot, &source, [reading; 3], &mut policy, &mut cpu),
+            Some(true)
+        );
+        assert_eq!(snapshot.worker_cpu_ns, [500, 100, 100]);
+        assert_eq!(snapshot.runnable_delay_ns, [300, 50, 50]);
+        assert_eq!(snapshot.os_state[0], u32::from(b'X'));
+        assert_eq!(
+            merge_worker_readings(
+                &mut snapshot,
+                &source,
+                [None, reading, None],
+                &mut policy,
+                &mut cpu
+            ),
+            Some(false)
+        );
+        snapshot.worker_start_ticks[1] = 2;
+        assert_eq!(
+            merge_worker_readings(&mut snapshot, &source, [reading; 3], &mut policy, &mut cpu),
+            None
+        );
+    }
     #[test]
     fn manifest_rejects_missing_ids_and_changed_work() {
         let header = "id,phase,offset_ns,iterations_a,iterations_b,iterations_c\n";
@@ -731,6 +858,23 @@ mod tests {
             "0,0,0,2,3,4\n1,1,0,4,2,3\n",
         ] {
             assert!(parse_manifest(&format!("{header}{body}")).is_err());
+        }
+    }
+
+    #[test]
+    fn manifest_accepts_only_bounded_iterations_and_contiguous_phases() {
+        let header = MANIFEST_FIELDS.join(",");
+        assert!(parse_manifest(&format!(
+            "{header}\r\n0,0,0,2,3,\"500000000\"\r\n1,1,1,500000000,2,3\r\n"
+        ))
+        .is_ok());
+        for body in [
+            "0,0,0,2,3,500000001\n",
+            "0,2,0,2,3,4\n",
+            "0,0,0,2,3,4\n1,2,1,2,3,4\n",
+            "0,0,0,+2,3,4\n",
+        ] {
+            assert!(parse_manifest(&format!("{header}\n{body}")).is_err());
         }
     }
 }

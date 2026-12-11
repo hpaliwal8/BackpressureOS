@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 
 from analyze_campaign import paired_bootstrap
-from analyze_integration import analyze_run, integer, read_rows, summary, weights
+from analyze_integration import analyze_run, integer, publication_bounds, read_rows, summary, weights
 
 
 METRICS = {
@@ -151,6 +151,7 @@ def publication_latency(controls, events):
     issues=[]
     publications={integer(row,'epoch'):row for row in controls if row['backend']=='bpos' and integer(row,'backend_ok')==1}
     first={}
+    earliest_begin={}
     for event in events:
         if integer(event,'present')!=1:
             continue
@@ -162,37 +163,48 @@ def publication_latency(controls, events):
         if weights(event,'w_')!=weights(publication) or integer(event,'updated_mono_ns')!=integer(publication,'update_begin_ns'):
             issues.append({'code':'consumption_tuple_mismatch','epoch':epoch})
             continue
-        if epoch not in first or integer(event,'read_ns')<integer(first[epoch],'read_ns'):
+        start, end = integer(event,'read_begin_ns'), integer(event,'read_ns')
+        if start > end:
+            issues.append({'code':'kernel_read_time_order','epoch':epoch})
+            continue
+        earliest_begin[epoch] = min(earliest_begin.get(epoch,start), start)
+        if epoch not in first or end < integer(first[epoch],'read_ns'):
             first[epoch]=event
     rows=[]
     for epoch,event in sorted(first.items()):
         publication=publications[epoch]
         begin,end=integer(publication,'update_begin_ns'),integer(publication,'update_end_ns')
-        read=integer(event,'read_ns');observed=integer(publication,'observed_mono_ns')
-        if read<begin:
-            issues.append({'code':'consumption_precedes_update_begin','epoch':epoch})
-        signed=(read-end)/1000
-        rows.append({'epoch':epoch,'health':publication['health'],'first_read_ns':read,
+        write_begin,write_end,source=publication_bounds(publication)
+        read_end=integer(event,'read_ns')
+        read_begin=earliest_begin[epoch]
+        observed=integer(publication,'observed_mono_ns')
+        if read_end < write_begin:
+            issues.append({'code':'consumption_precedes_publication','epoch':epoch})
+            continue
+        rows.append({'epoch':epoch,'health':publication['health'],'first_read_ns':read_end,
+                     'earliest_read_begin_ns':read_begin,
                      'first_tid':integer(event,'tid'),'first_stage':integer(event,'stage'),
                      'update_begin_ns':begin,'update_end_ns':end,'observed_mono_ns':observed,
-                     'first_consume_since_update_end_signed_us':signed,
-                     'first_consume_since_update_begin_us':(read-begin)/1000,
-                     'first_consume_nonnegative_lag_us':signed if signed>=0 else (read-begin)/1000,
-                     'lag_anchor':'update_end' if signed>=0 else 'update_begin_read_during_syscall',
-                     'observation_to_publish_begin_ms':(begin-observed)/1e6 if 0<observed<=begin else None,
-                     'observation_to_publish_end_ms':(end-observed)/1e6 if 0<observed<=end else None,
-                     'observation_to_first_consume_ms':(read-observed)/1e6 if 0<observed<=read else None})
+                     'write_bound_source':source,'write_begin_bound_ns':write_begin,'write_end_bound_ns':write_end,
+                     'visibility_to_first_read_lower_us':max(0,read_begin-write_end)/1000,
+                     'visibility_to_first_read_upper_us':(read_end-write_begin)/1000,
+                     'first_consume_since_update_end_signed_us':(read_end-end)/1000,
+                     'first_consume_since_update_begin_us':(read_end-begin)/1000,
+                     'observation_to_first_read_end_ms':(read_end-observed)/1e6 if 0<observed<=read_end else None})
+    consumed={row['epoch'] for row in rows}
     return {'recorded':bool(events),'issues':issues,'successful_publications':len(publications),
-            'consumed_publications':len(first),'unobserved_publication_epochs':sorted(set(publications)-set(first)),
-            'within_syscall_first_reads':sum(row['lag_anchor']!='update_end' for row in rows),
-            'first_consume_since_update_end_signed_us':summary(row['first_consume_since_update_end_signed_us'] for row in rows),
-            'first_consume_since_update_begin_us':summary(row['first_consume_since_update_begin_us'] for row in rows),
-            'first_consume_nonnegative_lag_us':summary(row['first_consume_nonnegative_lag_us'] for row in rows),
-            'observation_to_publish_begin_ms':summary((integer(p,'update_begin_ns')-integer(p,'observed_mono_ns'))/1e6 for p in publications.values() if 0<integer(p,'observed_mono_ns')<=integer(p,'update_begin_ns')),
-            'observation_to_publish_end_ms':summary((integer(p,'update_end_ns')-integer(p,'observed_mono_ns'))/1e6 for p in publications.values() if 0<integer(p,'observed_mono_ns')<=integer(p,'update_end_ns')),
-            'observation_to_first_consume_ms':summary(row['observation_to_first_consume_ms'] for row in rows),
+            'consumed_publications':len(consumed),'unobserved_publication_epochs':sorted(set(publications)-consumed),
+            'first_read_before_backend_return':sum(row['first_read_ns']<row['update_end_ns'] for row in rows),
+            **{field:summary(row[field] for row in rows) for field in (
+                'visibility_to_first_read_lower_us','visibility_to_first_read_upper_us',
+                'first_consume_since_update_end_signed_us','first_consume_since_update_begin_us',
+                'observation_to_first_read_end_ms')},
+            **{'observation_to_backend_'+edge+'_ms':summary(
+                (integer(p,'update_'+edge+'_ns')-integer(p,'observed_mono_ns'))/1e6
+                for p in publications.values() if 0<integer(p,'observed_mono_ns')<=integer(p,'update_'+edge+'_ns'))
+               for edge in ('begin','end')},
             'epochs':rows,
-            'interpretation':'First captured kernel running read per consumed epoch; unobserved publications have no imputed delay. Reads during the update syscall legitimately precede update_end: signed end-relative lags are retained, and the nonnegative series uses update_begin for those reads. Freshness age is measured from observation time, not from the last computation sample.'}
+            'interpretation':'Bounds enclose visibility to the earliest captured read per epoch. First TID and stage identify the earliest read end. Older traces use the wider backend interval including readback. Summaries describe the lower and upper endpoints separately.'}
 
 
 def run_record(directory, spec):

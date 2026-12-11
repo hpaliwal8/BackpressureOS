@@ -1,5 +1,7 @@
 # BackpressureOS — study contract
 
+The December VM replication tested all five comparisons again. At 105 requests/s, the full policy had a higher unfinished-request score than cost alone. The other 14 primary intervals included zero. [Updated-controller results](../results/vm-reevaluation-20261210-RpyVrITt/summary.md)
+
 Based on the reviewed Fall 2026 CSE 506 proposal and design. The completed study does not establish an adaptive-policy benefit; its intervals do not prove equivalence or absence of an effect.
 
 November 30 continuation: M0–M4 are verified on the recorded VM, including

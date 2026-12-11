@@ -4,7 +4,9 @@
 
 A research prototype studying adaptive CPU allocation in a lossless, three-stage pipeline with moving processing costs. A Rust benchmark and controller use a C/eBPF `sched_ext` scheduler loaded through Rust `libbpf-rs`.
 
-**Status, November 30: M0–M5 execution and analysis complete on the recorded ARM64 VM.** Fresh evaluation-003 completed all 630 planned runs; all 15 paired comparisons are available. Every primary and paired-percentage 95% interval includes zero: this study does not establish an adaptive-policy benefit, and it does not prove equivalence or absence of an effect. The [five-page report](output/final-report/build-final-002/main.pdf) passed compilation, page checks, and agent visual/content review. The real terminal rehearsal passed, while Zoom, instructor access, and user review remain M6 gates. See [results](results/m5-evaluation-003/analysis/analysis.json), [reproduction instructions](docs/REPRODUCE.md), and [the validation record](docs/VALIDATION.md#november-30-m5-complete-fresh-evaluation-and-analysis).
+The December 10–11 VM replication tested the updated controller across 630 fresh runs and all 15 planned comparisons. At 105 requests/s, adding live queue feedback to cost alone increased unfinished-request area by 18,732 request-ms on average (unadjusted 95% interval +1,571 to +43,301). The other 14 primary intervals included zero. [December results](results/vm-reevaluation-20261210-RpyVrITt/summary.md) · [Interactive diagrams](https://backpressure-os-scheduler.brave-eel-2028.chatgpt.site)
+
+Evaluation-003 ran all 630 planned workloads on the recorded ARM64 VM. The December 4 freshness recheck accepted 629 runs and withheld the quiet full-versus-frozen comparison. The other 14 estimates match the November 30 analysis, and each unadjusted 95% interval includes zero. The available evidence leaves the adaptive-policy benefit unestablished. [Recheck](results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json) · [November 30 analysis](results/m5-evaluation-003/analysis/analysis.json) · [Reproduction instructions](docs/REPRODUCE.md)
 
 ## Verified evidence and remaining work
 
@@ -15,13 +17,13 @@ A research prototype studying adaptive CPU allocation in a lossless, three-stage
 | M2 | [Post-reboot clean allocation repeat](results/post-reboot-backend-002/steps/verification.json), [plot](results/post-reboot-backend-002/steps/cpu-share.png), [reanalysis](results/post-reboot-backend-002/steps/reanalysis.json) | All three trials passed unchanged gates; worst settled share error 0.415108 percentage points. The earlier post-reboot failure remains preserved. |
 | M3 | [Correctness suite](results/m3/correctness-004/verification.json), [regime pilot](results/m3/pilot-002/report.md) | Replay identity, clipped finite-trace analysis, observation freshness, restart/fault handling, monotonic counters, and measured contention. |
 | M4 | [Integration summary](results/m4-integration-002/summary.json), [calibration selection](results/m4-calibration-003/selected-constants.md) | Seven normal configurations and two controller-fault cases passed. All 48 calibration runs passed before selection. |
-| M5 | [Complete campaign](results/m5-evaluation-003/campaign-status.json), [analysis](results/m5-evaluation-003/analysis/analysis.json), [driver receipt](results/study-004/verification.json) | 630/630 usable runs; all 15 comparisons complete, with 30 paired blocks each. All primary and paired-percentage intervals include zero. |
+| M5 | [December verification](results/vm-reevaluation-20261210-RpyVrITt/verification.json), [paired effects](results/vm-reevaluation-20261210-RpyVrITt/evaluation/analysis/paired-effects.csv) | All 630 runs and 15 comparisons passed on the updated build. The middle load showed a higher unfinished-request score for full versus cost alone. |
 | M6 | [Report build](output/final-report/build-final-002/verification.json), [independent review](results/study-004/report-independent-review.json), [live rehearsal](results/demo/rehearsal-001/verification.json), [runbook](docs/DEMO_RUNBOOK.md) | Five US Letter pages and all-page agent review passed; rehearsal completed 1,500 requests/full integration/cleanup in 17.76 s. Actual Zoom, user review, access, and submission remain pending. |
 
-The planned local delivery directory is `output/final-delivery-001`; packaging
-has not yet been verified at this documentation freeze. Its generated
-`DELIVERY_STATUS.json` is authoritative once present. Local packaging does not
-publish the repository or satisfy the external M6 gates.
+The November 30 local delivery package preserves the original analysis and
+reviewed report. Its generated `raw-evidence.tar.gz` is a local artifact with
+a recorded SHA-256. Individual evidence files are under `results/`.
+[Delivery receipt](output/final-delivery-001/DELIVERY_STATUS.json) · [Package checksums](output/final-delivery-001/SHA256SUMS)
 
 Calibration selected static weights **600,900,1500** and frozen cost multipliers **1,1,1.25** from the prespecified candidate sets. The latter multiplies stage C's measured-cost score by 1.25; it does not promise a CPU share. Selection used calibration data only and does not establish held-out benefit or global optimality. Earlier failures remain evidence: calibration-002 exposed a terminal counter race, fixed by reading final OS counters under the authoritative state lock. Fault runs and failed attempts are engineering validation, not performance samples.
 

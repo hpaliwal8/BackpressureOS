@@ -1,0 +1,63 @@
+{
+  "schema": "bpos-campaign-v1",
+  "role": "pilot",
+  "frozen_before_execution": true,
+  "created_utc": "2026-12-09T02:38:30Z",
+  "configuration": {
+    "capacity": 8,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "timeout": 20,
+    "ops_per_ms": 60000,
+    "phase_seconds": 1.5,
+    "phases": 3,
+    "jitter_fraction": 0.1,
+    "rates": {
+      "smoke": 20
+    },
+    "blocks": 1,
+    "window_ns": 1500000000
+  },
+  "binary_sha256": {
+    "target/release/bpos-benchmark": "be73cfd7c835312e7e6c4ebfd55bbebe13ebfdf068cf99974ba15d2db7b0ea7b",
+    "target/release/bpos-controller": "edbac8477f2ba4076c300fb36f6b36571988c7710fd683edf36cf01cbd47611e",
+    "crates/bpos-loader/target/release/bpos-loader": "4449e0465930b69f959a4c61084c9937c7b670b62b4da4807d48d472db931e91",
+    "bpf/build/scx_bpos.bpf.o": "222d5f7a51586e66271d6e2ec30937f8baa769d44428a5c339cae5cc27be6afe"
+  },
+  "runner_source_sha256": {
+    "scripts/run_pipeline.py": "02c8793e323735e42cb9dcde8ca6137aead99ff6830b49e646fbdd371b608a4e",
+    "scripts/run_campaign.py": "749a0280b760c1be9603050eed5f95ecb6279de09347f2d21e593a21e9791429",
+    "scripts/prepare_campaign.py": "419f728e99bec83557602df2cd78b24e23758166e8dc4e4e79df6041026276cf",
+    "scripts/analyze_pipeline.py": "a9f480c1159a8964a872f113f36b977b348acdb949c8bb20c1ab1951d5229400",
+    "scripts/workload_manifest.py": "5edfcc40cb5105217427c5a978b1ae8642215858336ce491a10fd0ceb368d757",
+    "scripts/analyze_integration.py": "0373d54c89baaa9f46c57ada2194df802ae94ffee06c80308325a5fc4ccc83a4",
+    "scripts/weight_step.py": "25c731db68ca029216e03f2f63307d13e8ee0e1e885708973793db9a0b351f6f"
+  },
+  "runs": [
+    {
+      "id": "cost",
+      "block": 1,
+      "regime": "smoke",
+      "mode": "cost",
+      "label": "cost",
+      "manifest": "manifests/replay.csv",
+      "manifest_sha256": "c7845664737fb7702be3ddaa5a092af9677932218ff1774f4910502474f452c9",
+      "static": "600,900,1500",
+      "frozen": "1,1,1.25",
+      "diagnostics": true
+    },
+    {
+      "id": "full",
+      "block": 1,
+      "regime": "smoke",
+      "mode": "full",
+      "label": "full",
+      "manifest": "manifests/replay.csv",
+      "manifest_sha256": "c7845664737fb7702be3ddaa5a092af9677932218ff1774f4910502474f452c9",
+      "static": "600,900,1500",
+      "frozen": "1,1,1.25",
+      "diagnostics": true
+    }
+  ],
+  "purpose": "Finite diagnostic verification of campaign and controller timing"
+}

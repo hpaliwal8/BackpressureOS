@@ -1,0 +1,30 @@
+{
+  "schema": "bpos-explanatory-diagnostics-v1",
+  "planned_runs": 630,
+  "included_runs": 630,
+  "regime_mode_groups": 21,
+  "complete_metric_groups": true,
+  "unavailable_metrics": [],
+  "accepted_nice_lifecycle_skips": 0,
+  "source_analysis_amendment": null,
+  "units": "Column suffixes: s=seconds, ms=milliseconds, us=microseconds, fraction=0..1; queue count=requests.",
+  "methods": [
+    "All 630 planned runs are included in their fixed order. Each regime/mode summary has 30 whole-run replicates; no request, transition, or scheduler sample is an independent replicate.",
+    "Group means and sample SDs use equally weighted run summaries, not pooled requests. If any run lacks a metric, that group metric remains unavailable; no complete-case replacement is computed.",
+    "Queue/full/output-path dwell uses zero-order hold between observer frames, clipped to first intended arrival through last completion. These are sampled approximations, not exact state-transition traces.",
+    "Output-path sleep additionally requires worker_state 3 and OS S/D. The stricter downstream-full variant also requires a held job and a full next-stage queue. Neither establishes an exact kernel blocking reason.",
+    "Saved dwell includes all frames; unhealthy dwell and coverage are reported. No frames or runs are removed for yielding inconvenient outcomes.",
+    "Final cumulative stage CPU/runnable-delay totals are divided by the number of completed requests in that run. Kernel counters are lagged; final accounting excludes some worker log/sync cleanup.",
+    "Initial cohort lag is separate. Each run supplies a mean and maximum over later stage-local cohort lags; those transitions are not additional replicates.",
+    "Controller observation-to-tick/begin/end timings use healthy backend-ok ticks. Begin/end bound backend update/readback, not kernel consumption. All-tick backend latency and total controller/observer CPU retain their original lifetime scope.",
+    "BPF backend duration includes update plus readback; nice applies discrete thread controls within the interval. Linux uses a dry shadow backend, so its update intervals are not actual publications. Held-out diagnostics-off traces cannot supply actual kernel-consumption lag.",
+    "These are secondary explanatory measurements, not additional treatment-effect tests or a claim that weights reserve CPU service. No bootstrap, paired effect, selected winning trace, or outcome-driven exclusion is added."
+  ],
+  "python": "3.14.4 (main, Aug 20 2026, 10:41:58) [GCC 15.2.0]",
+  "artifact_sha256": {
+    "stage-cohort-lags.csv": "3210e96b631f97009e826e33c94efee5e17151701dda823dc7663ce88545edbc",
+    "diagnostic-runs.csv": "28ebe0772fc2c6674ed57d7d475dccb220014e320d1db723fbd2ffc2d226f9f8",
+    "input-hashes.json": "543362dc73915c20098daab67fa8deb6461fa16c54785f3eae84f287e0caeb7c",
+    "diagnostic-groups.csv": "4c35dfb986b3f05e7df1adf7c3349cc7e129a03d4757708e459516344d1f49d9"
+  }
+}

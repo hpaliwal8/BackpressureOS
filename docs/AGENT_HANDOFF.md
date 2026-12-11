@@ -2,6 +2,24 @@
 
 Prepared November 30, 2026 for Hitansh Paliwal's Ubuntu VS Code Remote SSH agent.
 
+The December 4 freshness recheck accepted 629 of the 630 evaluation-003 runs.
+It withheld the quiet full-versus-frozen comparison after epoch 899 of
+`b25-quiet-frozen` used a 312.204 ms-old observation against a 250 ms limit.
+The other 14 estimates matched the November 30 analysis.
+[Freshness recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json)
+
+December 9 validation confirmed the frozen-workload and single-CPU capacity
+checks. Three fresh weight-step trials passed. Two live controller runs
+recorded distinct tick and actuation times, with 219 first-read delay intervals
+verified against the kernel traces. Reanalysis of evaluation-003 reproduced
+the same 14 eligible comparisons. [Verification and raw evidence](../results/measurement-verification-20261209-jQkC7oLA/verification.json)
+
+On December 10 the updated controller passed the startup probes, all nine
+live fault and restart cases, and fresh 90-request trials with the full BPF
+and nice backends. The BPF trace recorded 625 kernel events with zero drops.
+The held-out performance estimates come from the earlier controller binary.
+[Policy validation and raw receipts](../results/startup-policy-recheck-20261210-LIXmESY6/verification.json)
+
 **Continuation status:** M0–M2 were subsequently completed in this checkout on
 November 30. See [the appended validation record](VALIDATION.md#november-30-m0m2-continuation)
 and [the publication protocol](WEIGHT_PUBLICATION.md). The original baseline
@@ -16,7 +34,7 @@ and [calibration-003](../results/m4-calibration-003/selected-constants.json):
 static weights are 600/900/1500 and frozen multipliers are 1/1/1.25. Earlier
 failed attempts remain preserved.
 
-**Latest completion status:** fresh evaluation-003 completed all **630/630**
+**November 30 completion status:** fresh evaluation-003 completed all **630/630**
 planned runs, and [analysis](../results/m5-evaluation-003/analysis/analysis.json)
 reports 630 usable runs, no issues/failures, and all 15 paired comparisons.
 The [driver receipt](../results/study-004/verification.json) passed at 21:28:25 UTC.
@@ -230,7 +248,7 @@ target[i]     = 0.05 + 0.85 * score[i] / sum(score)
 
 The controller defaults to a 20 ms interval. Costs and weights have separate 100 ms exponential smoothing time constants, using actual elapsed time. Largest-remainder quantization makes integer weights sum to 3000. Equal weights are [1000,1000,1000].
 
-Cold start remains equal until every stage has a usable cost sample. With no new computation completions, the previous cost estimate is retained.
+Cost, frozen, and full modes learn each stage during cold start and keep output equal until every stage supplies a usable post-reset cost sample. Static and equal modes qualify after one new completion per stage. An equal fault fallback preserves learned costs and sets the starting weight and clock for recovery.
 
 Existing modes:
 

@@ -69,22 +69,43 @@ class AccountingTests(unittest.TestCase):
         regressed=bpf_profile_summary(before,[dict(before[0],run_time_ns=50)])
         self.assertIn('bpf_runtime_counter_regressed_or_inconsistent',{issue['code'] for issue in regressed['issues']})
 
-    def test_first_consumption_uses_begin_for_valid_in_syscall_read(self):
+    def test_legacy_first_read_uses_backend_bounds(self):
         publications=[control(1),control(2,timestamp=1200_000_000),control(3,timestamp=1300_000_000)]
         events=[event(publications[0]),event(publications[0],1),event(publications[1])]
-        events[1]['read_ns']=str(int(publications[0]['update_begin_ns'])+500)
+        begin=int(publications[0]['update_begin_ns'])
+        events[1].update(read_begin_ns=str(begin+400),read_ns=str(begin+500))
         result=publication_latency(publications,events)
         self.assertEqual(result['issues'],[])
         self.assertEqual(result['successful_publications'],3)
         self.assertEqual(result['consumed_publications'],2)
         self.assertEqual(result['unobserved_publication_epochs'],[3])
-        self.assertEqual(result['within_syscall_first_reads'],1)
+        self.assertEqual(result['first_read_before_backend_return'],1)
         first=result['epochs'][0]
         self.assertEqual(first['first_stage'],1)
         self.assertEqual(first['first_consume_since_update_end_signed_us'],-1.5)
-        self.assertEqual(first['first_consume_nonnegative_lag_us'],.5)
-        self.assertEqual(first['lag_anchor'],'update_begin_read_during_syscall')
-        self.assertEqual(result['first_consume_nonnegative_lag_us']['count'],2)
+        self.assertEqual(first['visibility_to_first_read_lower_us'],0)
+        self.assertEqual(first['visibility_to_first_read_upper_us'],.5)
+        self.assertEqual(first['write_bound_source'],'backend')
+        self.assertEqual(result['visibility_to_first_read_upper_us']['count'],2)
+
+    def test_kernel_reads_before_readback_use_only_the_write_interval(self):
+        p=control()
+        begin=int(p['update_begin_ns'])
+        p.update(map_publish_begin_ns=str(begin+100),map_publish_end_ns=str(begin+300),map_update_us='.2')
+        # The read that starts first can finish second.
+        a=dict(event(p,0),read_begin_ns=str(begin+450),read_ns=str(begin+800))
+        b=dict(event(p,1),read_begin_ns=str(begin+500),read_ns=str(begin+700))
+        result=publication_latency([p],[a,b])
+        self.assertEqual(result['issues'],[])
+        first,=result['epochs']
+        self.assertEqual(first['first_stage'],1)
+        self.assertEqual(first['write_bound_source'],'map_publish')
+        self.assertEqual(first['visibility_to_first_read_lower_us'],.15)
+        self.assertEqual(first['visibility_to_first_read_upper_us'],.6)
+        b.update(read_begin_ns=str(begin),read_ns=str(begin+50))
+        result=publication_latency([p],[b])
+        self.assertEqual(result['epochs'],[])
+        self.assertEqual(result['issues'][0]['code'],'consumption_precedes_publication')
 
     def test_mixed_consumed_tuple_excluded_with_failure(self):
         publication=control()

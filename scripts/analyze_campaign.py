@@ -17,6 +17,8 @@ import re
 import statistics
 
 from analyze_integration import analyze_run
+from run_campaign import launch_prefix_length, ordered_checkpoint_records
+from workload_manifest import frozen_cohorts, frozen_windows_match
 
 COMPARISONS = (
     ('H1', 'cost', 'static'),
@@ -203,7 +205,7 @@ def run_provenance(spec, path, plan, integration_inputs):
     return issues,details,hashes
 
 
-def campaign_checkpoints(plan_path, plan_sha256, identifiers):
+def campaign_checkpoints(plan_path, plan_sha256, run_ids):
     try:
         status = json.loads((plan_path.parent/'campaign-status.json').read_text())
     except (OSError, ValueError):
@@ -216,15 +218,19 @@ def campaign_checkpoints(plan_path, plan_sha256, identifiers):
         issues.append({'code':'campaign_plan_hash_mismatch'})
     if status.get('complete') is not True:
         issues.append({'code':'campaign_execution_incomplete'})
-    records = status.get('records')
-    if not isinstance(records, list) or any(
-        not isinstance(row, dict) or not isinstance(row.get('id'), str) for row in records
-    ):
-        return {}, issues + [{'code':'campaign_status_records_invalid'}]
-    checkpoints = {row['id']: row for row in records}
-    if len(checkpoints) != len(records) or checkpoints.keys() - identifiers:
-        return {}, issues + [{'code':'campaign_status_records_invalid'}]
-    return checkpoints, issues
+    if status.get('failed_run') is not None:
+        issues.append({'code':'campaign_run_failed','id':status['failed_run']})
+    try:
+        launch_prefix_length(plan_path.parent/'execution.jsonl', run_ids)
+    except (OSError, ValueError) as error:
+        issues.append({'code':'campaign_launch_journal_invalid','detail':str(error)})
+    try:
+        records = ordered_checkpoint_records(status, run_ids)
+    except ValueError as error:
+        return {}, issues + [{'code':'campaign_status_records_invalid','detail':str(error)}]
+    if status.get('complete') is not (len(records) == len(run_ids)):
+        issues.append({'code':'campaign_status_completion_mismatch'})
+    return {record['id']: record for record in records}, issues
 
 
 def frozen_design_issues(plan_path, plan, plan_sha256):
@@ -381,7 +387,9 @@ def collect_run(spec, directory, plan, checkpoint):
         receipt = json.loads(receipt_bytes)
         saved = json.loads(integration_bytes)
         saved_inputs = saved.get('input_sha256') if isinstance(saved, dict) else None
-        if (not isinstance(saved_inputs, dict) or not saved_inputs or saved.get('passed') is not True):
+        if (not isinstance(saved_inputs, dict) or not saved_inputs or saved.get('passed') is not True
+                or not all(valid_sha(value) for value in saved_inputs.values())
+                or saved_inputs.get('verification.json') != checkpoint['receipt_sha256']):
             record['issues'].append({'code':'checkpoint_integration_invalid'})
             return record
         integration = analyze_run(path)
@@ -394,6 +402,7 @@ def collect_run(spec, directory, plan, checkpoint):
         record['provenance'] = provenance
         record['input_sha256'] = current_inputs.copy()
         record['input_sha256'].update(provenance_hashes)
+        record['input_sha256']['integration.json'] = checkpoint['integration_sha256']
         if changed:
             record['issues'].append({'code':'checkpoint_input_hash_mismatch','files':changed})
             return record
@@ -438,11 +447,21 @@ def collect_run(spec, directory, plan, checkpoint):
         completion = integration['completion']
         if completion['status']!='complete' or completion['primary'] is None:
             record['issues'].append({'code':'complete_transition_metric_missing'})
-        elif completion['window_ns']!=1_500_000_000:
+        elif completion['window_ns']!=plan['configuration'].get('window_ns'):
             record['issues'].append({'code':'incorrect_primary_window'})
         else:
-            record['primary'] = completion['primary'][PRIMARY]
-            record['transition_count'] = completion['primary']['transition_count']
+            config = plan['configuration']
+            try:
+                cohorts = frozen_cohorts(path/'manifest.csv', config, spec['regime'])
+            except ValueError as error:
+                record['issues'].append({'code':'frozen_workload_mismatch','detail':str(error)})
+                return record
+            primary = completion['primary']
+            if not frozen_windows_match(cohorts, completion):
+                record['issues'].append({'code':'frozen_transition_windows_mismatch'})
+                return record
+            record['primary'] = primary[PRIMARY]
+            record['transition_count'] = primary['transition_count']
             record['secondary'] = completion['secondary']
         record['usable'] = not record['issues']
     except (OSError, ValueError, KeyError, TypeError, csv.Error) as error:
@@ -489,7 +508,7 @@ def analyze_campaign(plan_path, seed=20261130, resamples=20000):
     if any(Path(identifier).name!=identifier or identifier in ('.','..') for identifier in identifiers):
         raise ValueError('run identifiers must be single path components')
     issues=frozen_design_issues(plan_path,plan,plan_sha256)
-    checkpoints,checkpoint_issues=campaign_checkpoints(plan_path,plan_sha256,set(identifiers))
+    checkpoints,checkpoint_issues=campaign_checkpoints(plan_path,plan_sha256,identifiers)
     issues.extend(checkpoint_issues)
     records={spec['id']:collect_run(spec,plan_path.parent,plan,checkpoints.get(spec['id']))
              for spec in specs}
@@ -528,7 +547,8 @@ def analyze_campaign(plan_path, seed=20261130, resamples=20000):
             'plan_sha256':plan_sha256,'configuration':plan['configuration'],
             'analysis_amendment':plan.get('analysis_amendment'),
             'analysis_source_sha256':{name:digest(Path(__file__).with_name(name)) for name in
-                                      ('analyze_campaign.py','analyze_integration.py','analyze_pipeline.py','workload_manifest.py')},
+                                      ('analyze_campaign.py','run_campaign.py','analyze_integration.py',
+                                       'analyze_pipeline.py','workload_manifest.py')},
             'primary_metric':{'name':PRIMARY,'unit':'request*ms','window_ns':1_500_000_000,
                               'replicate':'One whole replay run per condition in each paired block.',
                               'failure_rule':'Any unavailable planned pair blocks that regime/comparison; no complete-case effect is substituted.'},

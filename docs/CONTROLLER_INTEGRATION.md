@@ -89,9 +89,10 @@ check for a finished observation for that worker while applying the usual
 freshness and fallback rules to surviving workers. The controller logs the
 confirming observation. An exit unresolved after two maximum observer
 periods fails the run. Integration analysis checks each nice request against
-its stage weight and each available readback against the request. Known live
-workers are reset when membership changes and during
-orderly shutdown. Raising priority, including restoring a positive nice value
+its stage weight and each available readback against the request. On a
+membership change, departing live workers return to nice zero. Continuing
+workers retain their priorities until the next requested update. Orderly
+shutdown restores all remaining live workers. Raising priority, including restoring a positive nice value
 to zero, requires the relevant privilege.
 
 In `weights.csv`, `map_update_us` measures BPF publication only.

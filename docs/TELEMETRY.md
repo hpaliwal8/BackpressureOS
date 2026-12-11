@@ -42,8 +42,8 @@ a live mapping, or arbitrary third-party mutation violate the contract.
 
 The benchmark's one pipeline mutex protects queues, held flags, application
 state transitions, and computation counters. Workers change these under that
-mutex. The observer uses `try_lock`; if it cannot acquire the mutex, it skips
-publication rather than claiming a new observation. The initial main-thread
+mutex. The observer uses `try_lock` to copy the worker identities. A busy
+mutex at this point skips the pass. The initial main-thread
 publication completes before the observer starts. Subsequent snapshot
 publications have one writer and take place while the observer holds the mutex.
 
@@ -70,10 +70,11 @@ The existing IPC concurrency/replacement unit test uses two mappings and
 concurrent threads. It is not by itself a separate-process ARM64 stress result.
 Real producer/controller traces provide additional checks described below.
 
-Coherent publication does not make every `/proc` read simultaneous. Queue and
-application-counter values are frozen under the mutex, but workers may execute
-CPU instructions outside that mutex while the observer samples their kernel
-state sequentially. The snapshot describes one bounded observation pass.
+The observer normally releases the mutex for sequential `/proc` reads and
+reacquires it to merge the results with the current queue and computation
+counters. A changed worker identity discards the pass. If a worker finished
+during the reads, its final accounting wins. OS state and application state
+can describe different instants within the recorded acquisition interval.
 
 ## Observation freshness, computation age, and worker states
 
@@ -90,8 +91,15 @@ the **start**, not the end, so time spent reading or being descheduled cannot
 make older evidence appear freshly observed. `observation_duration_ns` is
 preserved in the producer CSV; it is not a shared ABI field. Publication and
 CSV I/O after that measurement can add delay, which remains visible in
-observation age. The mutex is held across `/proc` reads, so observation can
-itself block pipeline state transitions; this overhead must be measured.
+observation age. For each published pass, `observer_lock_hold_ns` sums the
+monotonic intervals from just after acquiring the mutex until just before
+releasing it, including the final publication. It excludes time waiting to
+acquire the mutex. All three stage rows repeat the same frame value.
+The experimental control option `--observer-read-under-lock` holds the mutex
+through the OS reads, as the December evaluation did before this counter existed.
+At 105 requests/s, moving those reads outside the mutex cut mean lock time by
+98.4% for both tested policies. The effect on the full policy’s request
+completion score remained uncertain. [Matched observer experiment](../results/observer-lock-20261211-NjdYWwrd/summary.md)
 
 | `worker_state` | Application interpretation |
 |---:|---|
@@ -128,6 +136,16 @@ equal weights if the observation expired during the tick. The nominal cadence
 does not guarantee a hard response deadline under OS descheduling or a stalled
 backend syscall.
 
+Controller CSV rows record `tick_start_ns` before acquiring telemetry.
+`time_ns` is the clock used for the logged observation age. The controller
+checks trusted snapshots at backend entry. The BPF backend checks again at
+`map_publish_begin_ns` and uses that clock for the decision it records. Earlier
+BPF traces and the dry and nice backends use the backend-entry check. Subtract
+`tick_start_ns` from `update_begin_ns` to measure the time before actuation.
+An observation acquired during a tick can have a timestamp later than tick
+start. For earlier CSVs the diagnostic exporter uses the original recorded
+tick timestamp when distinguishable and leaves ambiguous tick timings empty.
+
 `last_sample_ns` has a different meaning: a stage may legitimately produce no
 new computation sample while idle or blocked. Once startup qualification is
 complete, fresh healthy observations allow the cost estimate to remain valid
@@ -136,7 +154,8 @@ observation. Conversely, the fault option `--observer-freeze-after-ms` leaves
 the observer timer alive while suppressing new observations; the controller
 must then fall back even while it continues publishing current-time weight
 tuples. The BPF publication TTL is an additional, independent defense against
-a publisher that stops updating.
+a publisher that stops updating. A BPF controller cadence longer than 250 ms
+also creates intervals of equal-weight fallback between successful updates.
 
 ## Identity, replacement, and restart behavior
 
@@ -159,19 +178,17 @@ the bounded TTL provide additional validity checks.
 The controller resets cost/weight tracking when the source identity changes,
 when cumulative computation count or CPU time regresses, or when observation
 time regresses. It establishes fresh counter baselines and emits equal output
-for the reset tick. It then requires at least one new computation completion
-from **every stage after that baseline** before entering normal policy output.
-A restarted controller similarly relearns rather than treating old cumulative
-history as fresh samples. Static mode follows this shared qualification rule;
-once qualified, its configured vector is fixed while observations remain
-healthy. Equal mode remains equal throughout.
+for the reset tick. Cost, frozen and full modes learn each stage's service
+cost as its samples arrive. Output stays equal until every stage has supplied
+a post-baseline delta averaging 100 ns through 60 s of computation per
+completion, inclusive. Static and equal modes qualify once every stage has
+a new completion. Qualified static output uses the configured vector.
 
-A transient unhealthy tick produces equal output but does not, by itself,
-erase tracking for an otherwise unchanged generation. If the same healthy
-generation returns without counter regression, existing estimates and new
-counter deltas can resume. Source restart, mapping replacement, controller
-restart, transient expiry, and normal idle are therefore distinct cases to
-cover in fault receipts.
+The weight smoother starts from the last applied equal decision and its
+timestamp at startup and after a fault. A transient unhealthy observation
+preserves the stage cost estimates and their sampling clocks. When the same
+generation recovers, the next valid counter delta updates those estimates
+and the elapsed control interval determines how far the weights move.
 
 ## Terminal acknowledgement and cleanup
 
@@ -252,6 +269,16 @@ With loader diagnostics enabled, `kernel.csv` records the whole publication
 consumed by the BPF running callback, effective fallback reason/weight, actual
 run interval, slices, runnable flag, and custom-enqueue marker. Controller
 readback confirms publication; it does not alone confirm kernel consumption.
+
+Successful BPF rows record `map_publish_begin_ns` and `map_publish_end_ns`
+around the map write. Userspace readback follows the write and finishes before
+`update_end_ns`. The overhead export bounds the delay from map visibility to
+the earliest captured read of each epoch. The lower bound is the earliest
+kernel read start minus the write end, clipped at zero. The upper bound is
+the earliest kernel read end minus the write start. CSVs predating the write
+timestamps use the enclosing backend interval. Each export row records which
+interval supplied the bounds. Unobserved epochs have no latency estimate.
+
 For lossless event analysis require zero dropped events/storage failures and
 reconcile records with stopping counters. A missing custom-enqueue marker is
 not proof of a particular idle path, and an assigned slice is not actual run

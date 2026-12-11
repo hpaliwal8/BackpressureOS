@@ -20,7 +20,6 @@ whether the selected regimes satisfy the gate.
 import argparse
 from collections import defaultdict
 import csv
-from decimal import Decimal, InvalidOperation
 import hashlib
 import io
 import json
@@ -35,9 +34,10 @@ import time
 import traceback
 import uuid
 
+from analyze_integration import controller_tick_gaps, mismatched_snapshot_inputs, startup_qualification_issues
 from analyze_pipeline import ARRIVAL_FIELDS, analyze
 from weight_step import validation_lock
-from workload_manifest import generate, write_manifest, load_manifest, read_integer_csv
+from workload_manifest import MAX_OPS_PER_MS, generate, write_manifest, load_manifest, read_integer_csv
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCHMARK = ROOT / "target/release/bpos-benchmark"
@@ -98,7 +98,7 @@ def cold_start_verified(rows):
     return reset is not None and all(weights(r)==[1000]*3 and health(r)!="healthy" for r in rows[:reset+1])
 
 
-def snapshot_coherence(observation_path, controller_paths):
+def snapshot_coherence(observation_path, controller_paths, policy_mode=None):
     """Join exact immutable producer snapshots to cross-process controller reads.
 
     This checks logged fields only. In particular, producer logs do not contain
@@ -130,7 +130,12 @@ def snapshot_coherence(observation_path, controller_paths):
                 issues.append(f"{key}: inconsistent producer snapshot fields")
             snapshots[key] = sorted(rows,key=lambda r:int(r["stage"]))
         for path in controller_paths:
-            for row in read(path):
+            controls = read(path)
+            if policy_mode is not None:
+                matching = [r for r in controls if int(r["run_id"]) in run_ids]
+                for issue in startup_qualification_issues(matching, snapshots, policy_mode):
+                    issues.append(f"{path.name}: {issue}")
+            for row in controls:
                 key = (int(row["run_id"]),int(row["observed_mono_ns"]))
                 if key[0]==0 or key[1]==0:
                     initial += 1
@@ -142,24 +147,15 @@ def snapshot_coherence(observation_path, controller_paths):
                     issues.append(f"{key}: controller observation missing complete producer group")
                     continue
                 stages = snapshots[key]
-                now = int(row["time_ns"])
                 compared += 1
-                for label,source in zip("abc",stages):
-                    for field in ("queued","held"):
-                        if int(row[f"{field}_{label}"])!=int(source[field]):
-                            issues.append(f"{key}: {field}_{label} differs across processes")
-                    sampled = int(source["last_sample_ns"])
-                    recorded = Decimal(row[f"sample_age_{label}_ms"])
-                    if sampled==0 or sampled>now:
-                        if not recorded.is_nan():
-                            issues.append(f"{key}: missing/future sample age {label} is not NaN")
-                    elif not recorded.is_finite() or abs(recorded*1_000_000-(now-sampled))>2:
-                        issues.append(f"{key}: cost age {label} differs across processes")
+                for stage,source in enumerate(stages):
+                    for field in mismatched_snapshot_inputs(row,stage,source):
+                        issues.append(f"{key}: {field} differs across processes")
                 if health(row)=="healthy" and any(r["healthy"]!="1" for r in stages):
                     issues.append(f"{key}: controller marked producer-unhealthy observation healthy")
                 if health(row)=="terminal" and any(r["done"]!="1" for r in stages):
                     issues.append(f"{key}: controller terminal observation lacks producer done")
-    except (OSError, ValueError, KeyError, InvalidOperation, csv.Error) as exc:
+    except (OSError, ValueError, KeyError, csv.Error) as exc:
         issues.append(f"invalid snapshot input: {exc}")
     return {"passed":bool(groups) and compared>0 and not issues,"producer_groups":len(groups),
             "controller_rows_compared":compared,"initial_zero_identity_or_timestamp_rows_exempt":initial,
@@ -499,7 +495,7 @@ def run_case(out,args,name,manifest,capacity):
             rows = csv_rows(child["csv"])
             all_control.extend(rows)
             special[child["label"]+"_cadence"] = {
-                "maximum_recorded_tick_gap_ns":max((int(b["time_ns"])-int(a["time_ns"]) for a,b in zip(rows,rows[1:])),default=None),
+                "maximum_recorded_tick_gap_ns":max(controller_tick_gaps(rows),default=None),
                 "nominal_interval_ns":INTERVAL_NS,
                 "interpretation":"Measured VM scheduling/call/I/O cadence; no hard 20ms scheduling guarantee."}
             checks[child["label"]+"_produced_rows"] = bool(rows)
@@ -521,7 +517,8 @@ def run_case(out,args,name,manifest,capacity):
                 checks[child["label"]+"_some_completions_durable"] = bool(csv_rows(csv_path.with_suffix(".completions.csv")))
             summary = observation_summary(csv_path.with_suffix(".observations.csv"),capacity)
             save(out/f'{child["label"]}-observations.json',summary)
-            coherence = snapshot_coherence(csv_path.with_suffix(".observations.csv"),[c["csv"] for c in case.controllers])
+            coherence = snapshot_coherence(csv_path.with_suffix(".observations.csv"),
+                                          [c["csv"] for c in case.controllers], policy_mode="full")
             coherence["aborted_source"] = aborted
             save(out/f'{child["label"]}-snapshot-coherence.json',coherence)
             counters = counter_monotonicity(csv_path.with_suffix(".observations.csv"))
@@ -624,7 +621,7 @@ def main():
     selected = args.cases.split(',') if args.cases else list(required)
     if not selected or len(set(selected))!=len(selected) or any(name not in required for name in selected):
         parser.error("invalid or duplicate selected case")
-    if args.timeout_seconds<5 or args.phase_seconds<1.5 or args.ops_per_ms<=0 or args.ops_per_ms>100_000_000:
+    if args.timeout_seconds<5 or args.phase_seconds<1.5 or not 1<=args.ops_per_ms<=MAX_OPS_PER_MS:
         parser.error("invalid timeout, phase duration, or operation count")
     allowed = os.sched_getaffinity(0)
     if args.worker_cpu==args.control_cpu or not {args.worker_cpu,args.control_cpu}<=allowed:

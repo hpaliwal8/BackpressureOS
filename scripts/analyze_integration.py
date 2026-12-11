@@ -10,6 +10,7 @@ import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
 import csv
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 import hashlib
 import json
@@ -20,6 +21,7 @@ import re
 from analyze_pipeline import analyze
 
 TTL_NS = 250_000_000
+CONTROL_INTERVAL_MS = 20
 NICE_EXIT_GRACE_NS = 2_000_000_000  # Two maximum observer periods, as in the controller.
 # Kernel sched_prio_to_weight, ordered from nice -20 to +19.
 NICE_WEIGHTS = (
@@ -51,6 +53,72 @@ def read_rows(path):
 
 def integer(row, key):
     return int(row[key])
+
+
+def mismatched_snapshot_inputs(control, stage, source):
+    """Compare the policy inputs recorded by both sides of the telemetry mapping."""
+    label = STAGES[stage]
+    mismatches = []
+    for field in ('queued', 'held'):
+        name = f'{field}_{label}'
+        try:
+            matches = integer(control, name) == integer(source, field)
+        except (KeyError, ValueError):
+            matches = False
+        if not matches:
+            mismatches.append(name)
+    sampled, now = integer(source, 'last_sample_ns'), integer(control, 'time_ns')
+    name = f'sample_age_{label}_ms'
+    try:
+        recorded = Decimal(control.get(name, ''))
+        if sampled == 0 or sampled > now:
+            matches = recorded.is_nan()
+        else:
+            matches = recorded.is_finite() and abs(recorded * 1_000_000 - (now - sampled)) <= 2
+    except InvalidOperation:
+        matches = False
+    if not matches:
+        mismatches.append(name)
+    return mismatches
+
+
+def stage_event_matches(event, stage, leader, finished):
+    """A FIFO stage first sees a cohort while its leading request is alive."""
+    if leader is None or integer(event, 'stage') != stage or integer(event, 'id') != integer(leader, 'id'):
+        return False
+    end = finished.get(integer(leader, 'id'))
+    return end is not None and integer(leader, 'intended_ns') <= integer(event, 'observed_ns') <= end
+
+
+def controller_tick_ns(row):
+    if 'tick_start_ns' in row:
+        return integer(row, 'tick_start_ns')
+    # Some earlier builds overwrote the tick timestamp when rechecking freshness.
+    time = integer(row, 'time_ns')
+    return None if time == int(row.get('update_begin_ns', -1)) else time
+
+
+def controller_tick_gaps(rows):
+    ticks = [controller_tick_ns(row) for row in rows]
+    if None in ticks:
+        return []
+    return [b-a for a,b in zip(ticks,ticks[1:])]
+
+
+def publication_bounds(row):
+    """Return the narrowest recorded interval enclosing a successful map write."""
+    begin, end = integer(row,'update_begin_ns'), integer(row,'update_end_ns')
+    if not any(key in row for key in ('tick_start_ns','map_publish_begin_ns','map_publish_end_ns')):
+        return begin, end, 'backend'
+    try:
+        start = integer(row,'map_publish_begin_ns')
+        stop = integer(row,'map_publish_end_ns')
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError('missing map publication timestamps') from error
+    if not begin <= start <= stop <= end or not math.isclose(
+            (stop-start)/1000, float(row['map_update_us']), rel_tol=0, abs_tol=0.000001):
+        raise ValueError('map publication interval disagrees with backend timing')
+    return start, stop, 'map_publish'
 
 
 def weights(row, prefix='weight_'):
@@ -101,6 +169,9 @@ def check_controls(rows, mode, static_weights=(1000,1000,1000), ttl_ns=TTL_NS):
         epoch = integer(row,'epoch')
         output = weights(row)
         health = row['health']
+        timing_fields = {'tick_start_ns','map_publish_begin_ns','map_publish_end_ns'}
+        if timing_fields.intersection(row) and not timing_fields.issubset(row):
+            issues.append({'code':'incomplete_controller_timing_schema','epoch':epoch})
         if epoch in epochs:
             issues.append({'code':'duplicate_controller_epoch','epoch':epoch})
         epochs.add(epoch)
@@ -108,15 +179,35 @@ def check_controls(rows, mode, static_weights=(1000,1000,1000), ttl_ns=TTL_NS):
                                      integer(row,'time_ns') <= integer(previous,'time_ns') or
                                      integer(row,'controller_cpu_ns') < integer(previous,'controller_cpu_ns')):
             issues.append({'code':'controller_sequence_regressed','epoch':epoch})
+        tick = controller_tick_ns(row)
+        if 'tick_start_ns' in row and (not 0 < tick <= min(integer(row,'time_ns'), integer(row,'update_begin_ns')) or
+                                       previous is not None and tick < integer(previous,'update_end_ns')):
+            issues.append({'code':'invalid_controller_tick_start','epoch':epoch})
         previous = row
         if row['backend'] != expected_backend or integer(row,'backend_ok') != 1:
             issues.append({'code':'backend_failure_or_mismatch','epoch':epoch})
-        if not (integer(row,'time_ns') <= integer(row,'update_begin_ns') <= integer(row,'update_end_ns')):
-            issues.append({'code':'controller_time_order','epoch':epoch})
-        duration_us=(integer(row,'update_end_ns')-integer(row,'update_begin_ns'))/1000
-        if abs(float(row['backend_update_us'])-duration_us)>0.000001:
+        observed, now = integer(row, 'observed_mono_ns'), integer(row, 'time_ns')
+        begin, end = integer(row, 'update_begin_ns'), integer(row, 'update_end_ns')
+        actuation = begin  # Legacy traces only bound the write by the backend interval.
+        duration_us = (end - begin) / 1000
+        backend_us = float(row['backend_update_us'])
+        if not (math.isfinite(backend_us) and backend_us >= 0
+                and abs(backend_us - duration_us) <= 0.000001):
             issues.append({'code':'backend_duration_mismatch','epoch':epoch})
-        observed,now=integer(row,'observed_mono_ns'),integer(row,'time_ns')
+        map_us = float(row['map_update_us'])
+        if not 0 <= map_us <= duration_us or (expected_backend != 'bpos' and map_us != 0):
+            issues.append({'code':'invalid_map_update_duration','epoch':epoch})
+        if expected_backend == 'bpos' and integer(row,'backend_ok') == 1:
+            try:
+                actuation, _, _ = publication_bounds(row)
+            except ValueError as error:
+                issues.append({'code':'invalid_map_publication_interval','epoch':epoch,'detail':str(error)})
+        elif row.get('map_publish_begin_ns') or row.get('map_publish_end_ns'):
+            issues.append({'code':'unexpected_map_publication_interval','epoch':epoch})
+        # A BPF decision can read its age clock again at the start of the
+        # map write. Earlier controllers logged at or before backend entry.
+        if begin > end or (now > begin and now != actuation):
+            issues.append({'code':'controller_time_order','epoch':epoch})
         age=float(row['observation_age_ms'])
         if 0<observed<=now:
             if not math.isfinite(age) or abs(age-(now-observed)/1e6)>0.000001:
@@ -127,8 +218,6 @@ def check_controls(rows, mode, static_weights=(1000,1000,1000), ttl_ns=TTL_NS):
         if not valid_output:
             issues.append({'code':'invalid_output_vector','epoch':epoch})
         if health=='healthy':
-            if not (integer(row,'run_id') > 0 and 0 < observed <= now and now-observed <= ttl_ns):
-                issues.append({'code':'unhealthy_data_marked_healthy','epoch':epoch})
             if mode=='static' and output != tuple(static_weights):
                 issues.append({'code':'static_weights_changed','epoch':epoch})
         elif health in FALLBACK_HEALTH:
@@ -136,6 +225,15 @@ def check_controls(rows, mode, static_weights=(1000,1000,1000), ttl_ns=TTL_NS):
                 issues.append({'code':'fallback_not_equal','epoch':epoch})
         else:
             issues.append({'code':'unknown_health_reason','epoch':epoch,'reason':health})
+        if health in ACTIVE_OBSERVATION_HEALTH or health=='terminal':
+            # The snapshot was already read before backend entry, even when
+            # the logged age clock comes from the later BPF map submission.
+            if (integer(row,'run_id') <= 0 or integer(row,'source_pid') <= 0
+                    or not 0 < observed <= min(now,begin)):
+                issues.append({'code':'invalid_trusted_observation','epoch':epoch,'health':health})
+            elif actuation-observed > ttl_ns:
+                issues.append({'code':'observation_expired_at_actuation','epoch':epoch,
+                               'age_ns':actuation-observed,'ttl_ns':ttl_ns})
         if ((health=='observation_future' and observed<=now) or
                 (health=='observation_missing' and observed!=0) or
                 (health=='observation_expired' and not (0<observed<now and now-observed>ttl_ns))):
@@ -184,8 +282,12 @@ def check_kernel(events, publications, tid_to_stage, worker_cpu):
     issues = []
     published = {integer(p,'epoch'):p for p in publications if p['backend']=='bpos' and integer(p,'backend_ok')==1}
     ordered = sorted(published.values(),key=lambda p:integer(p,'update_begin_ns'))
-    next_end = {integer(p,'epoch'):integer(n,'update_end_ns') for p,n in zip(ordered,ordered[1:])}
-    first_end = integer(ordered[0],'update_end_ns') if ordered else 2**64
+    try:
+        bounds = {integer(p,'epoch'):publication_bounds(p) for p in ordered}
+    except ValueError as error:
+        return [{'code':'invalid_map_publication_interval','detail':str(error)}]
+    next_end = {integer(p,'epoch'):bounds[integer(n,'epoch')][1] for p,n in zip(ordered,ordered[1:])}
+    first_end = bounds[integer(ordered[0],'epoch')][1] if ordered else 2**64
     last = ordered[-1] if ordered else None
     for event in events:
         epoch = integer(event,'epoch')
@@ -208,7 +310,7 @@ def check_kernel(events, publications, tid_to_stage, worker_cpu):
                 expected=(weights(publication),integer(publication,'update_begin_ns'))
                 if (vector,integer(event,'updated_mono_ns')) != expected:
                     issues.append({'code':'mixed_kernel_tuple','epoch':epoch})
-                if read<integer(publication,'update_begin_ns') or read_begin>next_end.get(epoch,2**64):
+                if read<bounds[epoch][0] or read_begin>next_end.get(epoch,2**64):
                     issues.append({'code':'publication_read_order','epoch':epoch})
         else:
             initial=(epoch==1 and read_begin<=first_end)
@@ -235,6 +337,55 @@ def frames_from_rows(rows):
     return [(run,timestamp,frames[(run,timestamp)]) for run,timestamp in sorted(frames,key=lambda x:x[1])]
 
 
+def startup_qualification_issues(controls, by_frame, mode):
+    """Replay startup from the snapshots actually consumed by one controller."""
+    issues = []
+    previous = None
+    source = None
+    last_observed = 0
+    ready = set()
+    adaptive = mode not in ('static', 'equal')
+    for row in controls:
+        health = row['health']
+        if health not in ACTIVE_OBSERVATION_HEALTH:
+            continue
+        run_id, observed = integer(row, 'run_id'), integer(row, 'observed_mono_ns')
+        identity = (run_id, integer(row, 'source_pid'))
+        frame = by_frame.get((run_id, observed))
+        if frame is None:
+            # Frame completeness is checked by both callers. Without this
+            # frame the next delta would bridge a missing observation.
+            previous = None
+            continue
+        counters = [(integer(frame[i], 'count'), integer(frame[i], 'compute_cpu_ns')) for i in range(3)]
+        reset = None
+        if previous is None or source != identity:
+            reset = 'generation_reset'
+        elif observed < last_observed or any(n < old_n or cpu < old_cpu
+                for (n,cpu),(old_n,old_cpu) in zip(counters,previous)):
+            reset = 'counter_reset'
+        if reset or health in ('generation_reset', 'counter_reset'):
+            ready.clear()
+            # Source start ticks are absent from the CSV. A different frame
+            # can represent a new generation despite a matching PID and run ID.
+            # Rereading the same immutable producer frame cannot change identity.
+            possible_new_source = health == 'generation_reset' and observed != last_observed
+            if health != reset and not possible_new_source:
+                issues.append({'code':'controller_startup_reset_mismatch','epoch':integer(row,'epoch'),
+                               'health':health,'expected_reset':reset})
+        else:
+            for stage, ((n,cpu), (old_n,old_cpu)) in enumerate(zip(counters,previous)):
+                count = n - old_n
+                if count > 0 and (not adaptive or 100 <= float(cpu - old_cpu) / float(count) <= 60_000_000_000):
+                    ready.add(stage)
+            expected = 'healthy' if len(ready) == 3 else 'cold_start'
+            if health != expected:
+                issues.append({'code':'controller_startup_qualification_mismatch','epoch':integer(row,'epoch'),
+                               'health':health,'expected':expected,'unqualified_stages':sorted({0,1,2} - ready)})
+        previous, source, last_observed = counters, identity, observed
+    return issues
+
+
 def corroborated_nice_exit(control, stage, frames, expected_count, worker_cpu,
                            ttl_ns=TTL_NS, complete_run=False, confirmation_ns=None):
     """Corroborate a missing readback against the worker's recorded exit.
@@ -256,7 +407,7 @@ def corroborated_nice_exit(control, stage, frames, expected_count, worker_cpu,
         now=integer(control,'time_ns')
         index=next((i for i,(run,time,_) in enumerate(frames) if (run,time)==(run_id,observed)),None)
         if (index is None or index+1>=len(frames) or not 0<observed<=now<=begin<=end
-                or now-observed>ttl_ns):
+                or begin-observed>ttl_ns):
             return None
         old_frame=frames[index][2];old=old_frame[stage]
         old_count=integer(old,'count')
@@ -269,10 +420,16 @@ def corroborated_nice_exit(control, stage, frames, expected_count, worker_cpu,
         next_time=following[0][1]
         # Current controllers keep ticking and log which later frame confirmed
         # the exit. Earlier controllers could wait inside the apply interval.
-        if confirmation_ns is not None and not observed < confirmation_ns <= begin + NICE_EXIT_GRACE_NS:
-            return None
+        confirmation_limit = end
+        if confirmation_ns is not None:
+            if not observed < confirmation_ns <= begin + NICE_EXIT_GRACE_NS or not any(
+                run == run_id and at == confirmation_ns and integer(frame[stage], 'worker_state') == 4
+                and integer(frame[stage], 'healthy') == 1 for run, at, frame in following
+            ):
+                return None
+            confirmation_limit = confirmation_ns
         confirmed=next((i for i,(run,at,frame) in enumerate(following)
-                        if run==run_id and (at==confirmation_ns if confirmation_ns is not None else observed<at<=end)
+                        if run==run_id and observed<at<=confirmation_limit
                         and integer(frame[stage],'worker_state')==4
                         and integer(frame[stage],'healthy')==1),None)
         if confirmed is None:
@@ -294,13 +451,17 @@ def corroborated_nice_exit(control, stage, frames, expected_count, worker_cpu,
         if (final_run!=run_id or not observed<final_time<=latest
                 or any(integer(row,'healthy')!=1 for row in final_frame.values())):
             return None
-        last_sample=integer(final,'last_sample_ns')
-        if not 0<last_sample<=end or last_sample<integer(old,'last_sample_ns'):
+        last_sample = integer(final, 'last_sample_ns')
+        old_sample = integer(old, 'last_sample_ns')
+        if not 0 < last_sample <= end:
             return None
         if old_count<expected_count:
-            if last_sample<observed or last_sample<=integer(old,'last_sample_ns'):
+            # The worker timestamps computation before acquiring the state lock
+            # to increment its counter. A confirmed exit can show that advance
+            # even when the earlier observation saw the old counter.
+            if last_sample <= old_sample or (confirmed is None and last_sample < observed):
                 return None
-        elif last_sample!=integer(old,'last_sample_ns'):
+        elif last_sample != old_sample:
             return None
         fixed=('cpu_ns','runnable_delay_ns','compute_cpu_ns','last_sample_ns','phase')
         for future_run,_,frame in following:
@@ -502,14 +663,17 @@ def analyze_run(run):
         limitations.append('Final observer thread CPU accounting was not captured; acquisition duration alone is not full observer cost.')
     if not benchmark_log.exists():
         inputs.remove('benchmark.log')
-    ttl_match=re.search(r'observation_ttl_ms=(\d+)',controller_log)
-    ttl=int(ttl_match.group(1))*1_000_000 if ttl_match else TTL_NS
-    issues.extend(check_controls(controls,mode,static,ttl))
+    timing = re.findall(r'^\[bpos-controller\] mode=\w+ backend=\w+ interval_ms=(\d+) observation_ttl_ms=(\d+)(?=\s|$)',
+                        controller_log, re.MULTILINE)
+    if timing != [(str(CONTROL_INTERVAL_MS), str(TTL_NS // 1_000_000))]:
+        issues.append({'code':'controller_timing_configuration_mismatch','recorded_ms':timing})
+    issues.extend(check_controls(controls,mode,static,TTL_NS))
     frames=frames_from_rows(observations)
     observation_issues,runtime_policy,worker_identity=check_observations(
         observations,mode,int(config['capacity']),int(config['worker_cpu']))
     issues.extend(observation_issues)
     by_frame={(run_id,time):frame for run_id,time,frame in frames}
+    issues.extend(startup_qualification_issues(controls, by_frame, mode))
     nice_lifecycle_skips=[]
     nice_exit_confirmations={}
     if mode=='nice':
@@ -536,8 +700,14 @@ def analyze_run(run):
             if tid in tid_to_stage and tid_to_stage[tid]!=stage:issues.append({'code':'ambiguous_worker_tid','tid':tid})
             tid_to_stage[tid]=stage
     for row in controls:
+        frame=by_frame.get((integer(row,'run_id'),integer(row,'observed_mono_ns')))
+        if frame:
+            for stage, source in frame.items():
+                fields = mismatched_snapshot_inputs(row, stage, source)
+                if fields:
+                    issues.append({'code':'controller_snapshot_input_mismatch','epoch':integer(row,'epoch'),
+                                   'stage':stage,'fields':fields})
         if row['health'] in ACTIVE_OBSERVATION_HEALTH or row['health']=='terminal':
-            frame=by_frame.get((integer(row,'run_id'),integer(row,'observed_mono_ns')))
             if not frame or any(integer(o,'healthy')!=1 for o in frame.values()):
                 issues.append({'code':'controller_observation_not_verified','epoch':integer(row,'epoch')})
             elif row['health']=='terminal' and any(integer(o,'done')!=1 for o in frame.values()):
@@ -550,7 +720,7 @@ def analyze_run(run):
                             confirmation_ns=nice_exit_confirmations.pop((integer(row,'epoch'),stage),None)
                             skip=corroborated_nice_exit(row,stage,frames,
                                 completion.get('coverage',{}).get('expected_requests',0),
-                                int(config['worker_cpu']),ttl,complete_for_nice_exit,confirmation_ns)
+                                int(config['worker_cpu']),TTL_NS,complete_for_nice_exit,confirmation_ns)
                             if skip is None:
                                 issues.append({'code':'nice_identity_or_readback_missing','stage':stage,'epoch':integer(row,'epoch')})
                             else:
@@ -579,6 +749,7 @@ def analyze_run(run):
     static_match=re.search(r'static=\[([^\]]+)\]',controller_log)
     if mode=='static' and (not static_match or tuple(int(x) for x in static_match.group(1).split(','))!=static):
         issues.append({'code':'static_configuration_mismatch'})
+    healthy = [row for row in controls if row['health'] == 'healthy']
     events=[];counts={};kernel_verified=False
     if (run/'kernel.csv').exists():
         inputs+=['kernel.csv','loader.log'];events=read_rows(run/'kernel.csv')
@@ -586,14 +757,19 @@ def analyze_run(run):
         matches=re.findall(r'enqueue_callbacks=(\d+) running_callbacks=(\d+) dispatch_callbacks=(\d+) moved=(\d+) stopping_callbacks=(\d+) event_drops=(\d+) storage_failures=(\d+) bypass_running=(\d+)',(run/'loader.log').read_text())
         counts=dict(zip(['enqueue','running','dispatch','moved','stopping','event_drops','storage_failures','bypass_running'],map(int,matches[-1]))) if matches else {}
         if counts.get('event_drops')!=0 or counts.get('storage_failures')!=0 or counts.get('stopping')!=len(events):issues.append({'code':'incomplete_kernel_diagnostics','counters':counts,'events':len(events)})
-        if {integer(e,'stage') for e in events if integer(e,'reason')==0}!={0,1,2}:
-            issues.append({'code':'valid_kernel_consumption_missing'})
+        healthy_epochs = {integer(row, 'epoch') for row in healthy}
+        consumed_stages = {integer(event, 'stage') for event in events
+                           if integer(event, 'reason') == 0 and integer(event, 'epoch') in healthy_epochs}
+        missing_stages = sorted(set(range(len(STAGES))) - consumed_stages)
+        if missing_stages:
+            issues.append({'code':'valid_kernel_consumption_missing','missing_healthy_stages':missing_stages})
         kernel_verified=bool(events) and bool(counts)
     elif mode not in ('linux','nice'):
         if config.get('diagnostics'):issues.append({'code':'requested_kernel_diagnostics_missing'})
         limitations.append('Kernel consumption was not recorded; this run cannot independently verify live BPF controls.')
     start=min((integer(r,'intended_ns') for r in arrivals),default=0)
-    end=max(integer(r,'finished_ns') for r in read_rows(run/'requests.completions.csv')) if completion['status']=='complete' else receipt.get('observation_end_ns',start)
+    finished = {integer(r,'id'):integer(r,'finished_ns') for r in read_rows(run/'requests.completions.csv')}
+    end=max(finished.values()) if completion['status']=='complete' else receipt.get('observation_end_ns',start)
     observer=summarize_observations(observations,int(config['capacity']),start,end)
     observer['sched_schedstats_setting']=receipt.get('schedstats_during')
     delay_verified=all(total and total['runnable_delay_ns_observed_delta']>0 for total in observer['worker_totals'])
@@ -602,23 +778,23 @@ def analyze_run(run):
     if not delay_verified:limitations.append('Not every stage recorded positive runnable-delay growth; collection is not independently demonstrated for all stages.')
     if not observer['observation_duration_us']['count']:limitations.append('Observation acquisition duration was not captured in this older trace.')
     stage_transitions=[]
-    by_arrival={integer(r,'id'):r for r in arrivals}
+    leaders = {}
+    for arrival in arrivals:
+        leaders.setdefault(integer(arrival,'phase'), arrival)
     for stage in range(3):
         filename=f'requests.stage-{stage}.csv'
         if not (run/filename).exists():issues.append({'code':'stage_transition_file_missing','stage':stage});continue
         inputs.append(filename)
         stage_rows=read_rows(run/filename)
-        expected_phases=list(dict.fromkeys(integer(row,'phase') for row in arrivals))
-        if [integer(row,'phase') for row in stage_rows]!=expected_phases:
+        if [integer(row,'phase') for row in stage_rows]!=list(leaders):
             issues.append({'code':'incomplete_stage_phase_sequence','stage':stage})
         for row in stage_rows:
-            original=by_arrival.get(integer(row,'id'))
-            if original is None or integer(row,'stage')!=stage or integer(row,'phase')!=integer(original,'phase') or integer(row,'observed_ns')<integer(original,'intended_ns'):
+            original=leaders.get(integer(row,'phase'))
+            if not stage_event_matches(row,stage,original,finished):
                 issues.append({'code':'stage_transition_invalid','stage':stage});continue
             stage_transitions.append({'stage':stage,'phase':integer(row,'phase'),'request_id':integer(row,'id'),
                                       'observed_ns':integer(row,'observed_ns'),'arrival_ns':integer(original,'intended_ns'),
                                       'lag_ms':(integer(row,'observed_ns')-integer(original,'intended_ns'))/1e6})
-    healthy=[row for row in controls if row['health']=='healthy']
     if not healthy:issues.append({'code':'healthy_controller_coverage_missing'})
     cpu_match=re.findall(r'ticks=(\d+) cpu_ms=([0-9.]+) total_update_us=([0-9.]+)',controller_log)
     controller_cpu={'ticks':int(cpu_match[-1][0]),'cpu_ms':float(cpu_match[-1][1]),'total_update_us':float(cpu_match[-1][2])} if cpu_match else None
@@ -633,7 +809,7 @@ def analyze_run(run):
     passed=not issues
     # Keep correctness separate from completeness of optional diagnostics.
     return {'schema':'bpos-integration-analysis-v1','passed':passed,
-            'analysis_revision':'nice-weight-and-exit-validation-v4',
+            'analysis_revision':'verified-controller-startup-qualification-v9',
             'full_integration_verified':passed and runtime_policy and worker_identity and terminal_ack and delay_verified and (mode in ('linux','nice') or kernel_verified),
             'mode':mode,'issues':issues,'limitations':limitations,
             'input_sha256':{name:hashlib.sha256((run/name).read_bytes()).hexdigest() for name in inputs},
@@ -653,7 +829,7 @@ def analyze_run(run):
             'service':service_diagnostics(arrivals,observations,controls,events,end),
             'controller_accounting':controller_cpu,
             'observer_accounting':observed_cpu,
-            'controller_tick_gap_ms':summary((integer(b,'time_ns')-integer(a,'time_ns'))/1e6 for a,b in zip(controls,controls[1:])),
+            'controller_tick_gap_ms':summary(gap/1e6 for gap in controller_tick_gaps(controls)),
             'controller_cpu_ns_recorded':integer(controls[-1],'controller_cpu_ns') if controls else None,
             'map_update_us':summary(float(r['map_update_us']) for r in controls),
             'backend_update_us':summary(float(r['backend_update_us']) for r in controls),

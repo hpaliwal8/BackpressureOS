@@ -1,14 +1,20 @@
-"""Offline durability/failure-order checks; subprocesses are always mocked."""
+"""Offline campaign checks with mock trials and an unprivileged signal fixture."""
 from contextlib import ExitStack
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import run_campaign as driver
+from workload_manifest import csv_bytes, generate
 
 
 class CampaignDurabilityTests(unittest.TestCase):
@@ -76,12 +82,32 @@ class CampaignDurabilityTests(unittest.TestCase):
             class Child:
                 def wait(self,timeout):return 0 if passed else 1
             return Child()
+        def analyze(out):
+            inputs = {str(p.relative_to(out)): driver.digest(p) for p in out.rglob('*') if p.is_file()}
+            return {'passed': passed, 'input_sha256': inputs}
         stack.enter_context(patch.object(driver,'ROOT',self.checkout))
         stack.enter_context(patch.object(driver.os,'sched_setaffinity'))
         stack.enter_context(patch.object(driver.os,'fsync',side_effect=fsync))
         stack.enter_context(patch.object(driver.os,'replace',side_effect=replace))
-        stack.enter_context(patch.object(driver,'analyze_run',return_value={'passed':passed}))
+        stack.enter_context(patch.object(driver,'analyze_run',side_effect=analyze))
         return stack.enter_context(patch.object(driver.subprocess,'Popen',side_effect=launch))
+
+    def test_late_mismatched_manifest_is_rejected_before_any_launch(self):
+        plan=json.loads(self.plan.read_text())
+        plan['configuration'].update(rates={'test':1},phases=2,phase_seconds=2,jitter_fraction=0,
+                                     ops_per_ms=1,window_ns=1_500_000_000)
+        for spec,rate in zip(plan['runs'],[1,3]):
+            name=f"manifests/{spec['id']}.csv"
+            manifest=self.campaign/name
+            manifest.write_bytes(csv_bytes(generate(1,rate=rate,phases=2,phase_seconds=2)))
+            spec.update(regime='test',manifest=name,manifest_sha256=driver.digest(manifest))
+        self.plan.write_text(json.dumps(plan))
+        (self.campaign/'plan.sha256').write_text(driver.digest(self.plan)+'  plan.json\n')
+        child=self.mocks()
+        with self.assertRaisesRegex(ValueError,'cohorts of'):
+            driver.run(self.plan)
+        child.assert_not_called()
+        self.assertFalse((self.campaign/'execution.jsonl').exists())
 
     def test_plan_and_all_raw_files_are_durable_before_status_and_next_launch(self):
         child=self.mocks()
@@ -97,6 +123,10 @@ class CampaignDurabilityTests(unittest.TestCase):
         self.assertIn(('fsync',self.base),self.events[:launches[0]])
         for index,spec in enumerate(self.specs):
             out=self.campaign/'runs'/spec['id'];publication=publications[index]
+            previous = publications[index-1] + 1 if index else 0
+            journal_flush = self.events.index(('fsync', self.campaign/'execution.jsonl'),
+                                              previous, launches[index])
+            self.assertIn(('fsync', self.campaign), self.events[journal_flush+1:launches[index]])
             between=self.events[launches[index]:publication]
             for name in ('raw.csv','verification.json','integration.json','binary-sha256.json','source-sha256.json',
                          'source.tar.gz','nested/extra.log','nested','.'):
@@ -105,7 +135,6 @@ class CampaignDurabilityTests(unittest.TestCase):
             directory=max(i for i,e in enumerate(self.events[:publication]) if e==('fsync',out))
             parent=max(i for i,e in enumerate(self.events[:publication]) if e==('fsync',out.parent))
             self.assertLess(raw,directory);self.assertLess(directory,parent)
-            self.assertIn(('fsync',self.campaign/'execution.jsonl'),between)
             end=launches[index+1] if index+1<len(launches) else len(self.events)
             self.assertIn(('fsync',self.campaign),self.events[publication+1:end])
         result=json.loads(status.read_text())
@@ -140,6 +169,135 @@ class CampaignDurabilityTests(unittest.TestCase):
         self.assertIn(('fsync',out),self.events[:publication])
         self.assertEqual(before,{p.relative_to(out):hashlib.sha256(p.read_bytes()).hexdigest()
                                  for p in out.rglob('*') if p.is_file()})
+
+    def test_resume_appends_to_checkpoint_and_preserves_completed_status(self):
+        child = self.mocks()
+        status = self.campaign/'campaign-status.json'
+        self.assertFalse(driver.run(self.plan, limit=1))
+        first = json.loads(status.read_bytes())['records'][0]
+
+        self.assertTrue(driver.run(self.plan))
+        complete = status.read_bytes()
+        self.assertEqual(json.loads(complete)['records'][0], first)
+        self.assertEqual(child.call_count, 2)
+
+        self.events.clear()
+        self.assertTrue(driver.run(self.plan, limit=0))
+        self.assertNotIn(('replace', status), self.events)
+        self.assertEqual(status.read_bytes(), complete)
+        self.assertEqual(child.call_count, 2)
+
+    def test_resume_stops_before_launch_when_a_checkpointed_run_has_changed(self):
+        child = self.mocks()
+        self.assertFalse(driver.run(self.plan, limit=1))
+        status = self.campaign/'campaign-status.json'
+        before = status.read_bytes()
+        out = self.campaign/'runs/run-1'
+        for name, message in (('integration.json', 'checkpointed receipt changed'),
+                              ('verification.json', 'checkpointed receipt changed'),
+                              ('raw.csv', 'existing raw evidence changed')):
+            with self.subTest(name=name):
+                path = out/name
+                original = path.read_bytes()
+                path.write_bytes(original + b'\n')
+                with self.assertRaisesRegex(ValueError, message):
+                    driver.run(self.plan)
+                self.assertEqual(status.read_bytes(), before)
+                self.assertEqual(child.call_count, 1)
+                path.write_bytes(original)
+
+        out.rename(self.base/'missing-attempt')
+        with self.assertRaisesRegex(RuntimeError, 'missing or partial existing attempt'):
+            driver.run(self.plan)
+        self.assertEqual(status.read_bytes(), before)
+        self.assertEqual(child.call_count, 1)
+
+    def test_resume_never_relaunches_an_interrupted_attempt_without_a_run_directory(self):
+        child = self.mocks()
+        self.assertFalse(driver.run(self.plan, limit=1))
+        status = self.campaign/'campaign-status.json'
+        checkpoint_before = status.read_bytes()
+
+        interrupted = Mock()
+        interrupted.wait.side_effect = [KeyboardInterrupt('interrupted during startup'), -15]
+        with patch.object(driver.subprocess, 'Popen', return_value=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                driver.run(self.plan)
+
+        journal = self.campaign/'execution.jsonl'
+        launches = journal.read_bytes()
+        self.assertEqual([json.loads(line)['id'] for line in launches.splitlines()], ['run-1', 'run-2'])
+        self.assertFalse((self.campaign/'runs/run-2').exists())
+        with self.assertRaisesRegex(RuntimeError, 'missing or partial existing attempt.*run-2'):
+            driver.run(self.plan)
+        self.assertEqual(journal.read_bytes(), launches)
+        self.assertEqual(status.read_bytes(), checkpoint_before)
+        self.assertEqual(child.call_count, 1)
+
+    def test_sigterm_keeps_campaign_lock_until_owned_runner_finishes(self):
+        plan = json.loads(self.plan.read_text())
+        cpus = sorted(os.sched_getaffinity(0))
+        plan['configuration'].update(control_cpu=cpus[0], worker_cpu=cpus[-1])
+        self.plan.write_text(json.dumps(plan))
+        (self.campaign/'plan.sha256').write_text(driver.digest(self.plan)+'  plan.json\n')
+        helper = self.checkout/'scripts/run_pipeline.py'
+        helper.write_text(
+            "from pathlib import Path\nimport signal, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: Path('stopping').touch())\n"
+            "Path('ready').touch()\n"
+            "deadline = time.monotonic() + 8\n"
+            "while not Path('release').exists() and time.monotonic() < deadline: time.sleep(.01)\n"
+            "Path('finished').touch()\n")
+
+        def await_marker(name):
+            deadline = time.monotonic() + 5
+            while not (self.checkout/name).exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertTrue((self.checkout/name).exists(),name)
+
+        program = ('import run_campaign as d, sys; from pathlib import Path; '
+                   'd.ROOT=Path(sys.argv.pop(1)); sys.exit(d.main())')
+        with subprocess.Popen([sys.executable,'-c',program,str(self.checkout),'--plan',str(self.plan)],
+                              cwd=Path(driver.__file__).parent, stdout=subprocess.DEVNULL) as proc:
+            try:
+                await_marker('ready')
+                proc.send_signal(signal.SIGTERM)
+                await_marker('stopping')
+                proc.send_signal(signal.SIGTERM)
+                fd = os.open(self.campaign,driver.DIRECTORY_FLAGS)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd,fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+            finally:
+                (self.checkout/'release').touch()
+            self.assertEqual(proc.wait(timeout=5),128+signal.SIGTERM)
+        self.assertTrue((self.checkout/'finished').exists())
+        launches = (self.campaign/'execution.jsonl').read_text().splitlines()
+        self.assertEqual([json.loads(line)['id'] for line in launches],['run-1'])
+
+    def test_truncated_or_reordered_launch_journal_blocks_resume(self):
+        child = self.mocks()
+        journal = self.campaign/'execution.jsonl'
+        for data in (b'{"id":"run-1"}', b'{"id":"run-2"}\n{"id":"run-1"}\n'):
+            with self.subTest(data=data):
+                journal.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, 'launch.*execution.jsonl'):
+                    driver.run(self.plan)
+                self.assertEqual(journal.read_bytes(), data)
+        child.assert_not_called()
+
+    def test_second_driver_cannot_enter_same_campaign(self):
+        child = self.mocks()
+        fd = os.open(self.campaign, driver.DIRECTORY_FLAGS)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(RuntimeError, 'active driver'):
+                driver.run(self.plan)
+        finally:
+            os.close(fd)
+        child.assert_not_called()
 
     def test_failed_workload_evidence_is_flushed_and_preserved_without_next_launch(self):
         child=self.mocks(passed=False)

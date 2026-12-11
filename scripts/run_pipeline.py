@@ -13,6 +13,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 
@@ -22,6 +23,7 @@ from weight_step import capture_source, state, validation_lock, PINS
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEDSTATS = Path('/proc/sys/kernel/sched_schedstats')
+SHARED_MEMORY = Path('/dev/shm')
 MODES = ('linux','equal','static','cost','frozen','full','nice')
 
 
@@ -77,8 +79,7 @@ def run(args):
     loader=benchmark=controller=None
     stats_fd=None
     old_program_ids=set()
-    telemetry=Path('/dev/shm')/f'bpos-{os.getpid()}-{time.monotonic_ns()}'
-    telemetry_identity=None
+    telemetry_directory=None
     logs=[]
     try:
         capture_source(out)
@@ -106,6 +107,9 @@ def run(args):
             stats_fd=enable_runtime_stats()
         report['schedstats_during']=SCHEDSTATS.read_text().strip()
         os.sched_setaffinity(0,{args.control_cpu})
+        # Own the directory before a child can create the telemetry file.
+        telemetry_directory = tempfile.TemporaryDirectory(prefix='bpos-', dir=SHARED_MEMORY)
+        telemetry = Path(telemetry_directory.name)/'telemetry'
         def launch(argv,name):
             log=(out/f'{name}.log').open('w');logs.append(log)
             report['commands'].append(argv)
@@ -125,7 +129,7 @@ def run(args):
         policy='full' if args.mode in ('linux','nice') else args.mode
         control_cmd=[str(ROOT/'target/release/bpos-controller'),'--telemetry',str(telemetry),
                      '--csv',str(out/'weights.csv'),'--mode',policy,'--backend',backend,
-                     '--control-cpu',str(args.control_cpu),'--interval-ms','20',
+                     '--control-cpu',str(args.control_cpu),'--interval-ms','20','--observation-ttl-ms','250',
                      '--max-seconds',str(args.timeout+5),'--static',args.static,'--frozen',args.frozen]
         controller=launch(control_cmd,'controller')
         command=[str(ROOT/'target/release/bpos-benchmark'),'--manifest',str(out/'manifest.csv'),
@@ -133,13 +137,12 @@ def run(args):
                  '--worker-cpus',str(args.worker_cpu),'--generator-cpu',str(args.control_cpu),
                  '--delay-ms','1500','--require-controller']
         if use_bpos:command+=['--sched-ext']
+        if getattr(args,'observer_read_under_lock',False):command.append('--observer-read-under-lock')
         benchmark=launch(command,'benchmark')
         deadline=time.monotonic()+args.timeout
         fault_deadline=time.monotonic()+args.kill_controller_after_ms/1000 if args.kill_controller_after_ms else None
         with (out/'state.jsonl').open('w') as states:
             while benchmark.poll() is None:
-                if telemetry_identity is None and telemetry.exists():
-                    st=telemetry.stat();telemetry_identity=(st.st_dev,st.st_ino)
                 status=state()
                 states.write(json.dumps({'mono_ns':time.monotonic_ns(),**status})+'\n');states.flush()
                 if fault_deadline is not None and time.monotonic()>=fault_deadline:
@@ -180,15 +183,17 @@ def run(args):
             except BaseException as e:report['cleanup_errors'].append(f'{name}: {e}')
             report[name+'_exit']=proc.returncode if proc else None
         if stats_fd is not None:os.close(stats_fd)
-        if telemetry_identity and telemetry.exists():
-            st=telemetry.stat()
-            if (st.st_dev,st.st_ino)==telemetry_identity:telemetry.unlink()
+        if telemetry_directory is not None:
+            try:
+                telemetry_directory.cleanup()
+            except OSError as error:
+                report['cleanup_errors'].append(f'telemetry: {error}')
         report['schedstats_after']=SCHEDSTATS.read_text().strip()
         report['after']=state()
         report['proc_stat_after']=Path('/proc/stat').read_text()
         report['remaining_pins']=[str(p) for p in PINS if p.exists()] if os.geteuid()==0 else None
         report['cleanup_passed']=(report['after']['state']=='disabled' and not report['remaining_pins']
-                                  and not telemetry.exists() and report['schedstats_after']==report['schedstats_before']
+                                  and report['schedstats_after']==report['schedstats_before']
                                   and not report['cleanup_errors']
                                   and all(not report.get('forced_'+n+'_kill',True) for n in ('benchmark','controller','loader'))
                                   and all(p is None or p.returncode==0 for p in (benchmark,controller,loader)))
@@ -220,6 +225,8 @@ def main():
     p.add_argument('--static',default='1000,1000,1000')
     p.add_argument('--frozen',default='1,1,1.5')
     p.add_argument('--diagnostics',action='store_true')
+    p.add_argument('--observer-read-under-lock',action='store_true',
+                   help='control condition: keep the pipeline mutex across observer /proc reads')
     p.add_argument('--profile-bpf',action='store_true',help='temporary fd-scoped BPF runtime counters; separate overhead trial')
     p.add_argument('--kill-controller-after-ms',type=int,default=0,help='finite watchdog fault test; intentionally fails performance receipt')
     args=p.parse_args()

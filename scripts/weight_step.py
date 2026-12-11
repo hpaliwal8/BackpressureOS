@@ -18,7 +18,7 @@ import tarfile
 import time
 import traceback
 
-from analyze_weight_step import analyze_trial
+from analyze_weight_step import CPU_BIN_NS, MAX_ENDPOINT_BRACKET_NS, REPETITIONS, SAMPLE_INTERVAL_MS, analyze_trial
 
 ROOT = Path(__file__).resolve().parent.parent
 PINS = [Path('/sys/fs/bpf') / name for name in ('bpos_stage_weights', 'bpos_stage_tids')]
@@ -175,7 +175,7 @@ def trial(out, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--suite', choices=['publication', 'steps'], required=True)
+    parser.add_argument('--suite', choices=REPETITIONS, required=True)
     parser.add_argument('--worker-cpu', type=int, default=1)
     parser.add_argument('--control-cpu', type=int, default=0)
     parser.add_argument('--interrupt-after-ms', type=int, default=0,
@@ -201,12 +201,14 @@ def run_suite(args):
     out.mkdir(parents=True, exist_ok=False)
     capture_source(out)
     # Written before any trial. These thresholds are not tuned to observations.
-    protocol = {'suite': args.suite, 'repetitions': 3 if args.suite == 'steps' else 1,
+    protocol = {'suite': args.suite, 'repetitions': REPETITIONS[args.suite],
                 'phase_seconds': 5, 'settling_exclusion_seconds': 1,
-                'share_tolerance_percentage_points': 5, 'sample_interval_ms': 20,
+                'share_tolerance_percentage_points': 5, 'sample_interval_ms': SAMPLE_INTERVAL_MS,
+                'maximum_endpoint_bracket_ns': MAX_ENDPOINT_BRACKET_NS, 'maximum_interior_sample_gap_ns': CPU_BIN_NS,
                 'publication_interval_ms': 20, 'stress_publication_interval_us': 100,
                 'publication_expiry_ms': 250, 'worker_cpu': args.worker_cpu,
                 'control_cpu': args.control_cpu, 'minimum_settled_cpu_utilization': .80,
+                'cpu_capacity_check': 'Summed thread CPU increments must fit one CPU within the measured window and its enclosing sample brackets.',
                 'publication_phase_settling_ms': 100, 'require_zero_event_drops': True,
                 'minimum_stress_writes': 1000, 'minimum_stress_reads_per_stage_per_vector': 20,
                 'intentional_sigterm_after_ms': args.interrupt_after_ms,

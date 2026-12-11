@@ -133,7 +133,10 @@ phases: equal → favor A → favor B → equal, followed by a 1.5-second expiry
 The favored vectors are `[1500,750,750]` and `[750,1500,750]`. Settings are saved
 in `protocol.json` before attachment. For each five-second phase, analysis
 excludes the first second and computes service over `[start+1s,start+5s]`, using
-linear interpolation between CPU-clock samples. Shares are normalized by total
+linear interpolation between CPU-clock samples. Each worker needs samples inside
+the settled window, with both endpoints bracketed within 40 ms (two nominal
+sample periods). Gaps between interior samples may span at most one 250 ms
+reporting bin. Shares are normalized by total
 worker CPU time. Every stage must fall within five percentage points of its
 normalized weight; aggregate service must consume at least 80% of the guest CPU.
 All settled state samples must be runnable/enrolled, with no blocked kernel run.

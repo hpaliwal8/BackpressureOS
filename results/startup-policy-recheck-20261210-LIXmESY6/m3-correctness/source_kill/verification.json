@@ -1,0 +1,163 @@
+{
+  "passed": true,
+  "error": null,
+  "checks": {
+    "completed_planned_actions": true,
+    "controller_produced_rows": true,
+    "controller_unhealthy_is_equal": true,
+    "controller_backend_ok": true,
+    "learned_unequal_before_fault": true,
+    "benchmark_trace_expected_status": true,
+    "benchmark_abort_no_primary": true,
+    "benchmark_all_arrivals_durable": true,
+    "benchmark_some_completions_durable": true,
+    "source_fault_fallback": true,
+    "source_fault_deadline": true
+  },
+  "actions": [
+    {
+      "kind": "spawn",
+      "mono_ns": 587420461653,
+      "label": "controller",
+      "pid": 6717
+    },
+    {
+      "kind": "spawn",
+      "mono_ns": 587421847324,
+      "label": "benchmark",
+      "pid": 6718
+    },
+    {
+      "kind": "telemetry_created",
+      "mono_ns": 587432067566,
+      "inode": [
+        29,
+        12
+      ]
+    },
+    {
+      "kind": "learned_unequal",
+      "mono_ns": 587970164879,
+      "row_time_ns": 587961487642,
+      "weights": [
+        956,
+        995,
+        1049
+      ]
+    },
+    {
+      "kind": "signal",
+      "mono_ns": 587970357963,
+      "label": "benchmark",
+      "pid": 6718,
+      "signal": 9
+    },
+    {
+      "kind": "controller_final_observation_wait",
+      "mono_ns": 588484899990
+    },
+    {
+      "kind": "signal",
+      "mono_ns": 588845821761,
+      "label": "controller",
+      "pid": 6717,
+      "signal": 15
+    },
+    {
+      "kind": "telemetry_unlinked",
+      "mono_ns": 588866681955,
+      "inode": [
+        29,
+        12
+      ]
+    }
+  ],
+  "telemetry": "/dev/shm/bpos-m3-6560-895d6aea32724aa3910e22bfea2dfda2",
+  "capacity": 8,
+  "commands": [
+    {
+      "label": "controller",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+        "--telemetry",
+        "/dev/shm/bpos-m3-6560-895d6aea32724aa3910e22bfea2dfda2",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/startup-policy-recheck-20261210-LIXmESY6/m3-correctness/source_kill/controller.csv",
+        "--backend",
+        "dry",
+        "--mode",
+        "full",
+        "--control-cpu",
+        "0",
+        "--interval-ms",
+        "20",
+        "--observation-ttl-ms",
+        "250",
+        "--max-seconds",
+        "50"
+      ],
+      "pid": 6717
+    },
+    {
+      "label": "benchmark",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+        "--manifest",
+        "/home/vboxuser/BackpressureOS/results/startup-policy-recheck-20261210-LIXmESY6/m3-correctness/manifests/source_kill.csv",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/startup-policy-recheck-20261210-LIXmESY6/m3-correctness/source_kill/benchmark.csv",
+        "--telemetry",
+        "/dev/shm/bpos-m3-6560-895d6aea32724aa3910e22bfea2dfda2",
+        "--worker-cpus",
+        "1",
+        "--generator-cpu",
+        "0",
+        "--capacity",
+        "8",
+        "--delay-ms",
+        "500",
+        "--require-controller"
+      ],
+      "pid": 6718
+    }
+  ],
+  "children": [
+    {
+      "label": "controller",
+      "pid": 6717,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    },
+    {
+      "label": "benchmark",
+      "pid": 6718,
+      "exit_code": -9,
+      "expected_exit_codes": [
+        -9
+      ],
+      "forced_kill": false
+    }
+  ],
+  "cleanup_errors": [],
+  "cleanup_passed": true,
+  "details": {
+    "learned_row_time_ns": 587961487642,
+    "kill_ns": 587970357963,
+    "old_run_id": 587424374249,
+    "controller_cadence": {
+      "maximum_recorded_tick_gap_ns": 20908902,
+      "nominal_interval_ns": 20000000,
+      "interpretation": "Measured VM scheduling/call/I/O cadence; no hard 20ms scheduling guarantee."
+    },
+    "source_fault_fallback": {
+      "fallback_all_due_ticks_equal": true,
+      "fallback_within_ttl_plus_one_nominal_tick": true,
+      "fallback_first_response_ns": 11083578,
+      "fallback_bound_ns": 270000000,
+      "fallback_due_tick_count": 32
+    }
+  }
+}

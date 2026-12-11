@@ -1,0 +1,637 @@
+{
+  "schema": "bpos-integration-analysis-v1",
+  "passed": true,
+  "analysis_revision": "verified-controller-startup-qualification-v9",
+  "full_integration_verified": false,
+  "mode": "static",
+  "issues": [],
+  "limitations": [
+    "Kernel consumption was not recorded; this run cannot independently verify live BPF controls."
+  ],
+  "input_sha256": {
+    "verification.json": "d9d6db7bc1cae91bed6b6674efe5a9033db4d0ff3f03c575e0c2a06887b9d908",
+    "manifest.csv": "927976e2378b5d04b68056ef0f6985cda1d16cecb2a669f47e29b2c52945616d",
+    "requests.arrivals.csv": "7a5376799b17af7f22ac1b0fa844c1145ff5f825cd3260820e68f59c11361a94",
+    "requests.completions.csv": "e128336a8809b6f2cdc7b12c324062b041be9146facb589a51a23b545c75884f",
+    "weights.csv": "635157b5958ce04b2f1a7a80c3ecba2249b3e7fcb9deeeba96ca85d2ecb55e1b",
+    "requests.observations.csv": "7aac2b8ff7687262d5b396c046469d3bfd8c5933d926246a36ce7466e9c81408",
+    "controller.log": "a0e8a8cadb0f086e8bb3aa63711e7529b7124f55543f740ca260328a47362218",
+    "benchmark.log": "69a47c69f975db3efd99b599936240a3d6ce71af2a8aa9af4197aa0c2a677177",
+    "state.jsonl": "63e5311046b98a306d560675b2adaa0a7e217006209623908ab0816f090e4a3b",
+    "requests.stage-0.csv": "e587c98a7a83dee0e678b48e62b05edff2ff9f9c80077a0af6acfbc577343925",
+    "requests.stage-1.csv": "838ee6263e366fe507344805ea0b693b53f76c695c13e180142ade5f8857142d",
+    "requests.stage-2.csv": "fd14f0dff2fcb0218a9bce52fa20f6b463bd33e3f6fcd1cf7f900269d8b6bf82"
+  },
+  "manifest_sha256": "927976e2378b5d04b68056ef0f6985cda1d16cecb2a669f47e29b2c52945616d",
+  "completion": {
+    "schema": "bpos-pipeline-analysis-v1",
+    "status": "complete",
+    "valid_trace": true,
+    "drained": true,
+    "issues": [],
+    "primary": {
+      "transition_count": 5,
+      "windows_overlap": false,
+      "sum_transition_area_request_ns": 3477697154561,
+      "mean_transition_area_request_ms": 695539.4309121999,
+      "transitions": [
+        {
+          "phase": 1,
+          "arrival_id": 480,
+          "start_ns": 9560140508441,
+          "end_ns": 9561640508441,
+          "area_request_ns": 271584287661,
+          "area_request_ms": 271584.287661
+        },
+        {
+          "phase": 2,
+          "arrival_id": 960,
+          "start_ns": 9563140508441,
+          "end_ns": 9564640508441,
+          "area_request_ns": 474507893354,
+          "area_request_ms": 474507.893354
+        },
+        {
+          "phase": 3,
+          "arrival_id": 1440,
+          "start_ns": 9566140508441,
+          "end_ns": 9567640508441,
+          "area_request_ns": 689214698035,
+          "area_request_ms": 689214.698035
+        },
+        {
+          "phase": 4,
+          "arrival_id": 1920,
+          "start_ns": 9569140508441,
+          "end_ns": 9570640508441,
+          "area_request_ns": 900527032056,
+          "area_request_ms": 900527.032056
+        },
+        {
+          "phase": 5,
+          "arrival_id": 2400,
+          "start_ns": 9572140508441,
+          "end_ns": 9573640508441,
+          "area_request_ns": 1141863243455,
+          "area_request_ms": 1141863.243455
+        }
+      ]
+    },
+    "secondary": {
+      "completed_requests": 2880,
+      "mean_latency_ms": 3829.4558615749997,
+      "p95_latency_ms": 7267.37335785,
+      "p99_latency_ms": 7619.00198306,
+      "full_area_request_ns": 11028832881336,
+      "sum_latency_ns": 11028832881336,
+      "full_area_request_ms": 11028832.881336,
+      "drained_elapsed_ns": 25646874325,
+      "completed_throughput_per_s": 112.29438579938922
+    },
+    "coverage": {
+      "expected_requests": 2880,
+      "arrival_records": 2880,
+      "completion_records": 2880,
+      "missing_arrival_ids": [],
+      "missing_completion_ids": []
+    },
+    "window_ns": 1500000000,
+    "input_sha256": {
+      "manifest": "927976e2378b5d04b68056ef0f6985cda1d16cecb2a669f47e29b2c52945616d",
+      "arrivals": "7a5376799b17af7f22ac1b0fa844c1145ff5f825cd3260820e68f59c11361a94",
+      "completions": "e128336a8809b6f2cdc7b12c324062b041be9146facb589a51a23b545c75884f"
+    },
+    "replay_start_ns": 9557140508441
+  },
+  "health_counts": {
+    "mapping_missing": 1,
+    "observation_unhealthy": 1,
+    "generation_reset": 1,
+    "cold_start": 74,
+    "healthy": 1279,
+    "worker_wrong_process": 1,
+    "terminal": 1
+  },
+  "nice_lifecycle_skips": [],
+  "healthy_output_vectors": 1,
+  "first_healthy_ns": 9557175376941,
+  "static_weights_on_qualified_ticks": [
+    1000,
+    1000,
+    1000
+  ],
+  "static_startup_semantics": "Equal until a fresh generation and new stage samples qualify; configured static weights then remain fixed. Terminal/fault fallback is equal.",
+  "frozen_multiplier": null,
+  "frozen_semantics": null,
+  "runtime_worker_policy_recorded": true,
+  "runtime_worker_identity_recorded": true,
+  "terminal_acknowledgment_required_and_completed": true,
+  "kernel_consumption_recorded": false,
+  "kernel_event_count": 0,
+  "kernel_counters": {},
+  "kernel_fallback_reasons": {},
+  "observer": {
+    "frames": 1335,
+    "interval_ns": [
+      9557140508441,
+      9582787382766
+    ],
+    "sampled_interval_covered_ns": 25646874325,
+    "sampled_interval_coverage_fraction": 1.0,
+    "observation_gap_ms": {
+      "count": 1334,
+      "min": 20.115996,
+      "p50": 20.256891500000002,
+      "p95": 20.6438663,
+      "p99": 21.539513200000027,
+      "max": 51.745952,
+      "mean": 20.39607891604198
+    },
+    "healthy_frame_fraction": 0.9992509363295881,
+    "queues": [
+      {
+        "max": 8,
+        "sampled_full_ns": 25135680172,
+        "sampled_occupied_ns": 25463645620
+      },
+      {
+        "max": 8,
+        "sampled_full_ns": 8724165934,
+        "sampled_occupied_ns": 21240931451
+      },
+      {
+        "max": 8,
+        "sampled_full_ns": 2651107824,
+        "sampled_occupied_ns": 17139425377
+      }
+    ],
+    "simultaneous_runnable_max": 3,
+    "sampled_runnable_count_dwell_ns": {
+      "0": 60820185,
+      "3": 18565973452,
+      "2": 5680121028,
+      "1": 1339959660
+    },
+    "sampled_two_or_more_runnable_fraction": 0.94538204432832,
+    "sampled_worker_state_dwell_ns": [
+      {
+        "1": 142058210,
+        "2": 16873598550,
+        "3": 8610354442,
+        "4": 20863123
+      },
+      {
+        "0": 0,
+        "1": 5253865311,
+        "2": 17855852718,
+        "3": 2536479710,
+        "4": 676586
+      },
+      {
+        "0": 0,
+        "1": 8414669960,
+        "2": 17110291595,
+        "5": 121912770,
+        "4": 0
+      }
+    ],
+    "worker_totals": [
+      {
+        "stage": 0,
+        "tid": 21243,
+        "cpu_ns_final": 8529973379,
+        "cpu_ns_observed_delta": 8529773921,
+        "runnable_delay_ns_final": 14493427480,
+        "runnable_delay_ns_observed_delta": 14493339605,
+        "compute_cpu_ns": 8500899629,
+        "completed_stage_count": 2880
+      },
+      {
+        "stage": 1,
+        "tid": 21244,
+        "cpu_ns_final": 8558296067,
+        "cpu_ns_observed_delta": 8557328026,
+        "runnable_delay_ns_final": 14359722007,
+        "runnable_delay_ns_observed_delta": 14359577340,
+        "compute_cpu_ns": 8525253799,
+        "completed_stage_count": 2880
+      },
+      {
+        "stage": 2,
+        "tid": 21245,
+        "cpu_ns_final": 8553400325,
+        "cpu_ns_observed_delta": 8553284867,
+        "runnable_delay_ns_final": 14808768630,
+        "runnable_delay_ns_observed_delta": 14807728463,
+        "compute_cpu_ns": 8485769828,
+        "completed_stage_count": 2880
+      }
+    ],
+    "observation_duration_us": {
+      "count": 1335,
+      "min": 0.125,
+      "p50": 34.959,
+      "p95": 71.59559999999999,
+      "p99": 183.37928000000267,
+      "max": 8834.534,
+      "mean": 50.23733108614232
+    },
+    "dwell_method": "Zero-order hold between observations, clipped to offered-work interval; not exact transition timing.",
+    "sched_schedstats_setting": "0",
+    "positive_runnable_delay_observed_each_stage": true,
+    "runnable_delay_interpretation": "Per-task schedstat counters are sampled unlocked and can lag task updates. CONFIG_SCHED_INFO can collect run delay while sched_schedstats=0; positive recorded deltas establish collection for this trial."
+  },
+  "stage_transitions": [
+    {
+      "stage": 0,
+      "phase": 0,
+      "request_id": 0,
+      "observed_ns": 9557140873681,
+      "arrival_ns": 9557140508441,
+      "lag_ms": 0.36524
+    },
+    {
+      "stage": 0,
+      "phase": 1,
+      "request_id": 480,
+      "observed_ns": 9561263015294,
+      "arrival_ns": 9560140508441,
+      "lag_ms": 1122.506853
+    },
+    {
+      "stage": 0,
+      "phase": 2,
+      "request_id": 960,
+      "observed_ns": 9565599081952,
+      "arrival_ns": 9563140508441,
+      "lag_ms": 2458.573511
+    },
+    {
+      "stage": 0,
+      "phase": 3,
+      "request_id": 1440,
+      "observed_ns": 9569807028651,
+      "arrival_ns": 9566140508441,
+      "lag_ms": 3666.52021
+    },
+    {
+      "stage": 0,
+      "phase": 4,
+      "request_id": 1920,
+      "observed_ns": 9574152022302,
+      "arrival_ns": 9569140508441,
+      "lag_ms": 5011.513861
+    },
+    {
+      "stage": 0,
+      "phase": 5,
+      "request_id": 2400,
+      "observed_ns": 9578497300163,
+      "arrival_ns": 9572140508441,
+      "lag_ms": 6356.791722
+    },
+    {
+      "stage": 1,
+      "phase": 0,
+      "request_id": 0,
+      "observed_ns": 9557142903981,
+      "arrival_ns": 9557140508441,
+      "lag_ms": 2.39554
+    },
+    {
+      "stage": 1,
+      "phase": 1,
+      "request_id": 480,
+      "observed_ns": 9561343811819,
+      "arrival_ns": 9560140508441,
+      "lag_ms": 1203.303378
+    },
+    {
+      "stage": 1,
+      "phase": 2,
+      "request_id": 960,
+      "observed_ns": 9565622044834,
+      "arrival_ns": 9563140508441,
+      "lag_ms": 2481.536393
+    },
+    {
+      "stage": 1,
+      "phase": 3,
+      "request_id": 1440,
+      "observed_ns": 9569841050076,
+      "arrival_ns": 9566140508441,
+      "lag_ms": 3700.541635
+    },
+    {
+      "stage": 1,
+      "phase": 4,
+      "request_id": 1920,
+      "observed_ns": 9574248419054,
+      "arrival_ns": 9569140508441,
+      "lag_ms": 5107.910613
+    },
+    {
+      "stage": 1,
+      "phase": 5,
+      "request_id": 2400,
+      "observed_ns": 9578532015840,
+      "arrival_ns": 9572140508441,
+      "lag_ms": 6391.507399
+    },
+    {
+      "stage": 2,
+      "phase": 0,
+      "request_id": 0,
+      "observed_ns": 9557145906909,
+      "arrival_ns": 9557140508441,
+      "lag_ms": 5.398468
+    },
+    {
+      "stage": 2,
+      "phase": 1,
+      "request_id": 480,
+      "observed_ns": 9561435518552,
+      "arrival_ns": 9560140508441,
+      "lag_ms": 1295.010111
+    },
+    {
+      "stage": 2,
+      "phase": 2,
+      "request_id": 960,
+      "observed_ns": 9565633509004,
+      "arrival_ns": 9563140508441,
+      "lag_ms": 2493.000563
+    },
+    {
+      "stage": 2,
+      "phase": 3,
+      "request_id": 1440,
+      "observed_ns": 9569868139723,
+      "arrival_ns": 9566140508441,
+      "lag_ms": 3727.631282
+    },
+    {
+      "stage": 2,
+      "phase": 4,
+      "request_id": 1920,
+      "observed_ns": 9574321199714,
+      "arrival_ns": 9569140508441,
+      "lag_ms": 5180.691273
+    },
+    {
+      "stage": 2,
+      "phase": 5,
+      "request_id": 2400,
+      "observed_ns": 9578540015538,
+      "arrival_ns": 9572140508441,
+      "lag_ms": 6399.507097
+    }
+  ],
+  "service": {
+    "by_arrival_phase": [
+      {
+        "arrival_phase": 0,
+        "interval_ns": [
+          9557140508441,
+          9560140508441
+        ],
+        "cpu_service_ns": [
+          687597198.4637101,
+          999636698.5431908,
+          1311713988.2163675
+        ],
+        "cpu_service_share": [
+          0.2292794755959953,
+          0.33332913301651756,
+          0.4373913913874871
+        ],
+        "mean_requested_weights": [
+          1000.0,
+          1000.0,
+          1000.0
+        ],
+        "kernel_elapsed_runtime_ns": [
+          0,
+          0,
+          0
+        ],
+        "runtime_weighted_mean_effective_weight": [
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "arrival_phase": 1,
+        "interval_ns": [
+          9560140508441,
+          9563140508441
+        ],
+        "cpu_service_ns": [
+          1055105298.5367341,
+          799567524.0596507,
+          1144983686.9744713
+        ],
+        "cpu_service_share": [
+          0.35174203952027894,
+          0.26655302749115106,
+          0.38170493298857
+        ],
+        "mean_requested_weights": [
+          1000.0,
+          1000.0,
+          1000.0
+        ],
+        "kernel_elapsed_runtime_ns": [
+          0,
+          0,
+          0
+        ],
+        "runtime_weighted_mean_effective_weight": [
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "arrival_phase": 2,
+        "interval_ns": [
+          9563140508441,
+          9566140508441
+        ],
+        "cpu_service_ns": [
+          1283755548.8239486,
+          776235968.8902109,
+          940283934.910953
+        ],
+        "cpu_service_share": [
+          0.42787922945565465,
+          0.2587215677850637,
+          0.3133992027592816
+        ],
+        "mean_requested_weights": [
+          1000.0,
+          1000.0,
+          1000.0
+        ],
+        "kernel_elapsed_runtime_ns": [
+          0,
+          0,
+          0
+        ],
+        "runtime_weighted_mean_effective_weight": [
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "arrival_phase": 3,
+        "interval_ns": [
+          9566140508441,
+          9569140508441
+        ],
+        "cpu_service_ns": [
+          994571228.7329555,
+          1330787444.983862,
+          674272639.0780048
+        ],
+        "cpu_service_share": [
+          0.3315644907727982,
+          0.44365033772898516,
+          0.22478517149821664
+        ],
+        "mean_requested_weights": [
+          1000.0,
+          1000.0,
+          1000.0
+        ],
+        "kernel_elapsed_runtime_ns": [
+          0,
+          0,
+          0
+        ],
+        "runtime_weighted_mean_effective_weight": [
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "arrival_phase": 4,
+        "interval_ns": [
+          9569140508441,
+          9572140508441
+        ],
+        "cpu_service_ns": [
+          749926914.5952115,
+          1095914205.2475972,
+          1149872140.2232785
+        ],
+        "cpu_service_share": [
+          0.2503333428442573,
+          0.36582747082523537,
+          0.38383918633050734
+        ],
+        "mean_requested_weights": [
+          1000.0,
+          1000.0,
+          1000.0
+        ],
+        "kernel_elapsed_runtime_ns": [
+          0,
+          0,
+          0
+        ],
+        "runtime_weighted_mean_effective_weight": [
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "arrival_phase": 5,
+        "interval_ns": [
+          9572140508441,
+          9582787382766
+        ],
+        "cpu_service_ns": [
+          3758700891.6607857,
+          3555053075.659095,
+          3330713809.872388
+        ],
+        "cpu_service_share": [
+          0.35311308844529493,
+          0.3339812896306991,
+          0.31290562192400595
+        ],
+        "mean_requested_weights": [
+          1000.0,
+          1000.0,
+          1000.0
+        ],
+        "kernel_elapsed_runtime_ns": [
+          0,
+          0,
+          0
+        ],
+        "runtime_weighted_mean_effective_weight": [
+          null,
+          null,
+          null
+        ]
+      }
+    ],
+    "interpretation": "Descriptive association only. Blocking changes runnable demand; normalized weights are not predicted CPU shares here. Kernel elapsed runtime and thread CPU accounting are distinct measurements."
+  },
+  "controller_accounting": {
+    "ticks": 1358,
+    "cpu_ms": 196.418,
+    "total_update_us": 21154.054
+  },
+  "observer_accounting": {
+    "cpu_ns": 184995757,
+    "wall_ns": 27213872837,
+    "samples": 1335,
+    "cpu_ms": 184.995757,
+    "cpu_percent_of_observed_span": 0.6797847484187537,
+    "interpretation": "Terminal observer thread CPU through log sync_data; includes sampling, publication, serialization and wakeups, excludes initial affinity setup and final accounting print. Percentage denominator is this observer wall-clock interval, including startup and drain."
+  },
+  "controller_tick_gap_ms": {
+    "count": 1357,
+    "min": 15.032142,
+    "p50": 19.999995,
+    "p95": 20.3144794,
+    "p99": 20.69658248,
+    "max": 54.648256,
+    "mean": 20.0348575467944
+  },
+  "controller_cpu_ns_recorded": 196351154,
+  "map_update_us": {
+    "count": 1358,
+    "min": 0.75,
+    "p50": 1.167,
+    "p95": 5.083,
+    "p99": 9.059620000000022,
+    "max": 17009.858,
+    "mean": 14.602574374079527
+  },
+  "backend_update_us": {
+    "count": 1358,
+    "min": 1.292,
+    "p50": 1.917,
+    "p95": 7.292,
+    "p99": 14.899500000000016,
+    "max": 17027.192,
+    "mean": 15.577359351988218
+  },
+  "observation_age_ms": {
+    "count": 1279,
+    "min": 0.134626,
+    "p50": 10.518,
+    "p95": 19.5334722,
+    "p99": 20.27650626,
+    "max": 53.587001,
+    "mean": 10.53548039562158
+  }
+}

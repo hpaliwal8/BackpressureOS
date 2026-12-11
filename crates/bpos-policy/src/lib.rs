@@ -47,7 +47,7 @@ pub struct Policy {
     last_cpu_ns: [u64; STAGES],
     last_cost_update_ns: [u64; STAGES],
     weights: [f64; STAGES],
-    last_tick_ns: u64,
+    last_tick_ns: Option<u64>,
 }
 
 impl Policy {
@@ -63,7 +63,7 @@ impl Policy {
             last_cpu_ns: [0; STAGES],
             last_cost_update_ns: [0; STAGES],
             weights: [1.0 / 3.0; STAGES],
-            last_tick_ns: 0,
+            last_tick_ns: None,
         }
     }
     pub fn costs(&self) -> [Option<f64>; STAGES] {
@@ -72,7 +72,19 @@ impl Policy {
     pub fn normalized_weights(&self) -> [f64; STAGES] {
         self.weights
     }
+    /// Start the next smoothing interval at an equal-weight decision. Cost
+    /// estimates and their independent update clocks survive a transient fault.
+    pub fn record_equal_output(&mut self, now_ns: u64) {
+        self.weights = [1.0 / STAGES as f64; STAGES];
+        self.last_tick_ns = Some(now_ns);
+    }
     pub fn tick(&mut self, s: &Snapshot, now_ns: u64) -> [u32; STAGES] {
+        // A standalone first observation can initialize costs. Smoothing needs
+        // two clock readings (or an explicitly recorded equal baseline).
+        let dt_ms = self
+            .last_tick_ns
+            .replace(now_ns)
+            .map_or(0.0, |last| now_ns.saturating_sub(last) as f64 / 1e6);
         if self.mode == Mode::Static {
             // Static output has no cold-start requirement, smoothing, cost
             // adaptation, or queue correction. Configuration must be validated
@@ -83,15 +95,8 @@ impl Policy {
                 [1000; STAGES]
             };
             self.weights = fixed.map(|w| f64::from(w) / f64::from(WEIGHT_SCALE));
-            self.last_tick_ns = now_ns;
             return fixed;
         }
-        let dt_ms = if self.last_tick_ns == 0 || now_ns <= self.last_tick_ns {
-            20.0
-        } else {
-            (now_ns - self.last_tick_ns) as f64 / 1e6
-        };
-        self.last_tick_ns = now_ns;
 
         for i in 0..STAGES {
             if s.count[i] > self.last_count[i] && s.compute_cpu_ns[i] >= self.last_cpu_ns[i] {
@@ -101,13 +106,8 @@ impl Policy {
                     self.cost_ns[i] = Some(match self.cost_ns[i] {
                         None => avg,
                         Some(old) => {
-                            let elapsed = if self.last_cost_update_ns[i] == 0
-                                || now_ns <= self.last_cost_update_ns[i]
-                            {
-                                dt_ms
-                            } else {
-                                (now_ns - self.last_cost_update_ns[i]) as f64 / 1e6
-                            };
+                            let elapsed =
+                                now_ns.saturating_sub(self.last_cost_update_ns[i]) as f64 / 1e6;
                             let alpha = (-elapsed / self.cost_tau_ms.max(0.001)).exp();
                             alpha * old + (1.0 - alpha) * avg
                         }
@@ -247,6 +247,7 @@ mod tests {
     #[test]
     fn cost_adaptation_emphasizes_expensive_stage() {
         let mut p = Policy::new(Mode::Cost);
+        p.record_equal_output(0);
         p.weight_tau_ms = 0.001;
         let w = p.tick(&samples(), 1_000_000);
         assert_eq!(w.iter().sum::<u32>(), WEIGHT_SCALE);
@@ -255,6 +256,7 @@ mod tests {
     #[test]
     fn live_queue_feedback_differs_from_cost_only() {
         let mut p = Policy::new(Mode::Full);
+        p.record_equal_output(0);
         p.weight_tau_ms = 0.001;
         let w = p.tick(&samples(), 1_000_000);
         assert!(w[1] > w[0], "{w:?}");
@@ -263,6 +265,7 @@ mod tests {
     #[test]
     fn feedback_frozen_multiplier_is_distinct() {
         let mut p = Policy::new(Mode::Frozen);
+        p.record_equal_output(0);
         p.weight_tau_ms = 0.001;
         let w = p.tick(&samples(), 1_000_000);
         assert!(w[2] > w[0]);
@@ -282,5 +285,22 @@ mod tests {
         let old = p.costs();
         p.tick(&samples(), 21_000_000);
         assert_eq!(old, p.costs());
+    }
+
+    #[test]
+    fn recovery_smooths_from_the_last_equal_output_and_retains_costs() {
+        let mut p = Policy::new(Mode::Cost);
+        p.record_equal_output(0);
+        let s = samples();
+        let previous = p.tick(&s, 1_000_000_000);
+        assert_ne!(previous, [1000; STAGES]);
+        let costs = p.costs();
+        p.record_equal_output(1_020_000_000);
+        p.record_equal_output(2_000_000_000);
+        let recovered = p.tick(&s, 2_020_000_000);
+        // Target is proportional to costs 2:3:4 plus the 5% floor.
+        // Starting from equal for 20 ms yields [949,1000,1051].
+        assert_eq!(recovered, [949, 1000, 1051]);
+        assert_eq!(p.costs(), costs);
     }
 }

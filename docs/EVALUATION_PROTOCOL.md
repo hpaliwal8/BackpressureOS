@@ -1,5 +1,7 @@
 # Frozen evaluation protocol — November 30, 2026
 
+The December replication used the same workload design with fresh seeds, calibration and pilot data. All 630 held-out runs passed on the updated build. The results below describe the original November study. [December study and results](../results/vm-reevaluation-20261210-RpyVrITt/summary.md) · [November archive recheck](../results/startup-policy-recheck-20261210-LIXmESY6/archive-replay.json)
+
 Current M3 correctness and workload diagnostics are recorded in
 [correctness-004](../results/m3/correctness-004/verification.json) and
 [pilot-002](../results/m3/pilot-002/report.md), after the terminal-counter fix.
@@ -28,6 +30,11 @@ The unit is fixed work, not a claim of exactly one CPU millisecond. Workers
 share guest CPU 1; producer, observer, controller and finite runner use CPU 0.
 Queues have capacity eight. Observation and control periods are 20 ms;
 observation and BPF-publication expiry are separate 250 ms checks.
+The integration gate checks the controller's recorded cadence and observation
+expiry against these settings. For each matched producer frame it compares
+the controller's queue counts, held counts, and stage sample ages. Each
+stage's cohort transition must identify the first request of the cohort and
+fall between that request's intended arrival and its recorded completion.
 
 The three offered rates are 40, 105 and 160 requests/s. Their M3 labels are
 quiet, contended and queue building, respectively. Quiet means lower load
@@ -38,6 +45,11 @@ conditions replay identical bytes within each block/regime. Intended arrival
 times include ingress waiting, and each request keeps its original cohort.
 Within-phase arrival jitter is bounded at 10% of one interarrival interval;
 the first arrival stays exactly on each phase boundary.
+
+The campaign driver checks each distinct manifest against the frozen rate,
+cohort count, phase boundaries, jitter allowance and per-stage work before
+launch. The driver and offline analysis also check the first request and exact
+start and end of every transition window against the frozen workload.
 
 Calibration uses two randomized blocks, three three-second phases, and four
 candidates per family. Static candidates are (1000,1000,1000), (750,1000,1250),

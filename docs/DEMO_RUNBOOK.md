@@ -5,22 +5,21 @@ Target: a real Zoom recording of about **4 minutes 30 seconds**, never more than
 recording. The actual [terminal rehearsal](../results/demo/rehearsal-001/verification.json)
 passed 1,500 requests, full integration and cleanup in 17.76 seconds. Its
 [recording.cast](../results/demo/rehearsal-001/recording.cast) is not Zoom.
-M0–M5 execution and analysis are complete; fresh evaluation-003 used all 630
-new workloads and no old observations. All 15 primary and paired-percentage
-intervals include zero, so benefit is not established; this does not prove
-equivalence or no effect. The [five-page report](../output/final-report/build-final-002/main.pdf)
-passed its build gate and agent visual/content review. A real accessible Zoom
-URL, verified instructor access, and user technical review remain pending.
-The planned local package `output/final-delivery-001` is not yet verified at
-this documentation freeze; read its generated `DELIVERY_STATUS.json` when
-present. The package cannot satisfy the Zoom or access requirements.
+Evaluation-003 completed 630 workloads. The December 4 freshness recheck
+accepted 629 and withheld the quiet full-versus-frozen comparison. Each of the
+14 available comparisons has an unadjusted interval that includes zero.
+[Freshness recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json)
+
+The five-page November 30 report passed its build gate and agent visual and
+content review. A real accessible Zoom URL, verified instructor access, and
+user technical review remain pending.
+[November 30 report](../output/final-report/build-final-002/main.pdf) · [Local package receipt](../output/final-delivery-001/DELIVERY_STATUS.json)
 
 The demo shows a finite workload running under the actual `bpos` scheduler,
 then its request, control, and cleanup evidence. Explain M0–M2 as verified
 mechanism results, M3 as replay/observation validation, and M4 as integrated
-actuation and completed calibration. Present the complete M5 analysis with its
-uncertainty and VM limitations after report review. A successful demo alone
-does not establish performance benefit.
+actuation and completed calibration. Present the available M5 estimates, their
+uncertainty, and the observation that caused one comparison to be withheld.
 
 ## Rehearsal preparation
 
@@ -79,9 +78,9 @@ outer output directory:
 
 Authenticate in the same terminal with `sudo -v` before capture. The wrapper
 invokes the finite runner with `sudo -n` in that terminal session, so an expired
-credential appears as a startup error in `runner.log`. It pins display activity to CPU 4
-when available, and gives the child CPUs 0/1 before its preflight. Roughly every
-half second, it shows actual UTC/elapsed time,
+credential appears as a startup error in `runner.log`. It pins display activity
+to CPU 4 when available and gives the child CPUs 0/1 before its preflight.
+Roughly every half second, it shows actual UTC/elapsed time,
 scheduler state, the latest saved controls and health, and three saved worker
 observations. Missing data is shown as waiting. The display distinguishes
 queue/held counts, application state, OS state, TID, runtime policy, actual CPU,
@@ -112,7 +111,7 @@ not as a currently running scheduler or a Zoom submission.
 | 1:05–1:25 | Show the manifest header, fixed operations, SHA-256 metadata, source revision, and initially disabled scheduler. State CPU 1 workers / CPU 0 control. |
 | 1:25–2:25 | Launch the finite `full` condition in Terminal A. While it runs, show live `enabled` and `ops=bpos`, real worker registration lines, observations, and controller output in Terminal B. |
 | 2:25–3:20 | Read the finite receipt: all requests completed, manifest identity retained, controller terminal state, exit codes, no forced kills, disabled scheduler, no remaining owned pins. Inspect primary area and secondary latency only as this run's diagnostics. |
-| 3:20–4:05 | Show the [post-reboot allocation plot](../results/post-reboot-backend-002/steps/cpu-share.png), its three-trial receipt, and the reviewed [M5 effect figure](../results/m5-evaluation-003/report-figures/paired-percentage-effects.pdf). All 15 unadjusted intervals include zero; say the study does not establish benefit, not that it proves equivalence or no effect. |
+| 3:20–4:05 | Show the three-trial CPU allocation result and the freshness recheck. All 14 available M5 intervals include zero. Explain that the quiet full-versus-frozen comparison is withheld and the available results leave a benefit unestablished. [Allocation plot](../results/post-reboot-backend-002/steps/cpu-share.png) · [Freshness recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json) |
 | 4:05–4:30 | Explain VM and instrumentation limits, identify reproducibility artifacts, inherited `scx_simple` foundation, and AI assistance. End before five minutes. |
 
 Terminal A, using a new output name for the recording:

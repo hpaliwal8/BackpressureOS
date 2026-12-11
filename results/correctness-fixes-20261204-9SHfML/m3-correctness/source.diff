@@ -1,0 +1,579 @@
+diff --git a/crates/bpos-benchmark/src/main.rs b/crates/bpos-benchmark/src/main.rs
+index 7c4556a0..7b2cb504 100644
+--- a/crates/bpos-benchmark/src/main.rs
++++ b/crates/bpos-benchmark/src/main.rs
+@@ -154,9 +154,10 @@ fn parse_manifest(text: &str) -> io::Result<Vec<Request>> {
+         text
+     };
+     let mut lines = text.lines();
+-    if !lines.next().is_some_and(|line| {
+-        line.split(',').map(manifest_field).eq(MANIFEST_FIELDS)
+-    }) {
++    if !lines
++        .next()
++        .is_some_and(|line| line.split(',').map(manifest_field).eq(MANIFEST_FIELDS))
++    {
+         return Err(invalid("manifest header/schema mismatch"));
+     }
+     let mut out: Vec<Request> = Vec::new();
+@@ -174,7 +175,9 @@ fn parse_manifest(text: &str) -> io::Result<Vec<Request>> {
+             .collect::<Result<_, _>>()?;
+         if v.len() != MANIFEST_FIELDS.len()
+             || v[0] != out.len() as u64
+-            || v[3..].iter().any(|&n| !(1..=MAX_STAGE_ITERATIONS).contains(&n))
++            || v[3..]
++                .iter()
++                .any(|&n| !(1..=MAX_STAGE_ITERATIONS).contains(&n))
+         {
+             return Err(invalid("invalid manifest row"));
+         }
+@@ -733,4 +736,21 @@ mod tests {
+             assert!(parse_manifest(&format!("{header}{body}")).is_err());
+         }
+     }
++
++    #[test]
++    fn manifest_accepts_only_bounded_iterations_and_contiguous_phases() {
++        let header = MANIFEST_FIELDS.join(",");
++        assert!(parse_manifest(&format!(
++            "{header}\r\n0,0,0,2,3,\"500000000\"\r\n1,1,1,500000000,2,3\r\n"
++        ))
++        .is_ok());
++        for body in [
++            "0,0,0,2,3,500000001\n",
++            "0,2,0,2,3,4\n",
++            "0,0,0,2,3,4\n1,2,1,2,3,4\n",
++            "0,0,0,+2,3,4\n",
++        ] {
++            assert!(parse_manifest(&format!("{header}\n{body}")).is_err());
++        }
++    }
+ }
+diff --git a/crates/bpos-controller/src/main.rs b/crates/bpos-controller/src/main.rs
+index 999e4708..88df94f0 100644
+--- a/crates/bpos-controller/src/main.rs
++++ b/crates/bpos-controller/src/main.rs
+@@ -201,7 +201,11 @@ fn write_nice(tid: u32, value: i32) -> io::Result<()> {
+     Ok(())
+ }
+ fn source_identity(snapshot: &Snapshot) -> (u64, u32, u64) {
+-    (snapshot.run_id, snapshot.source_pid, snapshot.source_start_ticks)
++    (
++        snapshot.run_id,
++        snapshot.source_pid,
++        snapshot.source_start_ticks,
++    )
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -324,7 +328,9 @@ impl Backend {
+             let Some(exit) = *pending else { continue };
+             if let Some(snapshot) = current {
+                 if source_identity(snapshot) != exit.source {
+-                    return Err(io::Error::other("source changed while confirming a nice worker exit"));
++                    return Err(io::Error::other(
++                        "source changed while confirming a nice worker exit",
++                    ));
+                 }
+                 if snapshot.healthy
+                     && snapshot.observed_mono_ns > exit.observed_ns
+@@ -402,7 +408,8 @@ impl Backend {
+                     result.nice_requested[i] = Some(requested[i]);
+                     if let Some(worker) = worker {
+                         result.nice_actual[i] = worker.set_nice(requested[i])?;
+-                        if let Some(snapshot) = trusted.filter(|_| result.nice_actual[i].is_none()) {
++                        if let Some(snapshot) = trusted.filter(|_| result.nice_actual[i].is_none())
++                        {
+                             // Wait for the observer on later ticks while
+                             // continuing to refresh priorities for survivors.
+                             self.pending_nice_exits[i].get_or_insert(PendingNiceExit {
+@@ -677,7 +684,8 @@ fn run() -> io::Result<()> {
+                 next_tracking = None;
+             }
+         }
+-        let applied = exit_status.and_then(|()| backend.apply(weights, epoch, update_begin, trusted));
++        let applied =
++            exit_status.and_then(|()| backend.apply(weights, epoch, update_begin, trusted));
+         let update_end = mono_ns();
+         if let Some(candidate) = next_tracking {
+             tracking = candidate;
+@@ -836,6 +844,7 @@ mod tests {
+     #[test]
+     fn nice_conversion_is_discrete_and_relative() {
+         assert_eq!(weights_to_nice([1000; 3]), [0; 3]);
++        assert_eq!(weights_to_nice([800, 1000, 1200]), [1, 0, -1]);
+         let nice = weights_to_nice([1500, 750, 750]);
+         assert!(nice[0] < nice[1]);
+         assert_eq!(nice[1], nice[2]);
+@@ -856,6 +865,66 @@ mod tests {
+             last = next;
+         }
+     }
++    #[test]
++    fn pending_nice_exit_allows_fallback_ticks_before_confirmation() {
++        let mut snapshot = healthy();
++        snapshot.worker_tids[0] = u32::MAX;
++        snapshot.worker_start_ticks[0] = 42;
++        snapshot.worker_state = [2, WORKER_FINISHED, WORKER_FINISHED];
++        let applied_at = snapshot.observed_mono_ns;
++        let mut backend = Backend::new(BackendKind::Nice).unwrap();
++        let applied = backend
++            .apply([800, 1000, 1200], 1, applied_at, Some(&snapshot))
++            .unwrap();
++        assert_eq!(applied.nice_actual[0], None);
++        assert!(backend.has_pending_nice_exits());
++
++        let after_ttl = applied_at + 250_000_001;
++        assert_eq!(
++            snapshot_health(&snapshot, after_ttl, 250_000_000),
++            "observation_expired"
++        );
++        backend
++            .observe_nice_exits(Some(&snapshot), after_ttl)
++            .unwrap();
++        let fallback = backend.apply([1000; STAGES], 2, after_ttl, None).unwrap();
++        assert_eq!(fallback.nice_requested, [Some(0); STAGES]);
++        assert!(backend.has_pending_nice_exits());
++
++        snapshot.worker_state[0] = WORKER_FINISHED;
++        snapshot.observed_mono_ns = after_ttl + 1;
++        snapshot.worker_start_ticks[0] += 1;
++        backend
++            .observe_nice_exits(Some(&snapshot), snapshot.observed_mono_ns)
++            .unwrap();
++        assert!(backend.has_pending_nice_exits());
++        snapshot.worker_start_ticks[0] -= 1;
++        backend
++            .observe_nice_exits(Some(&snapshot), snapshot.observed_mono_ns + 1)
++            .unwrap();
++        assert!(!backend.has_pending_nice_exits());
++        backend.finish(3).unwrap();
++    }
++
++    #[test]
++    fn unconfirmed_nice_exit_fails_at_deadline_and_prevents_successful_finish() {
++        let mut snapshot = healthy();
++        snapshot.worker_tids[0] = u32::MAX;
++        snapshot.worker_start_ticks[0] = 42;
++        snapshot.worker_state = [2, WORKER_FINISHED, WORKER_FINISHED];
++        let applied_at = snapshot.observed_mono_ns;
++        let mut backend = Backend::new(BackendKind::Nice).unwrap();
++        backend
++            .apply([1000; STAGES], 1, applied_at, Some(&snapshot))
++            .unwrap();
++        let deadline = applied_at + NICE_EXIT_GRACE_NS;
++        backend.observe_nice_exits(None, deadline - 1).unwrap();
++        assert!(backend
++            .observe_nice_exits(Some(&snapshot), deadline)
++            .is_err());
++        assert!(backend.finish(2).is_err());
++    }
++
+     #[test]
+     fn restart_requires_new_samples_and_resets_static_output() {
+         let mut c = cfg();
+diff --git a/docs/DEMO_RUNBOOK.md b/docs/DEMO_RUNBOOK.md
+index 499e8345..9ffbb1f8 100644
+--- a/docs/DEMO_RUNBOOK.md
++++ b/docs/DEMO_RUNBOOK.md
+@@ -79,9 +79,9 @@ outer output directory:
+ 
+ Authenticate in the same terminal with `sudo -v` before capture. The wrapper
+ invokes the finite runner with `sudo -n` in that terminal session, so an expired
+-credential appears as a startup error in `runner.log`. It pins display activity to CPU 4
+-when available, and gives the child CPUs 0/1 before its preflight. Roughly every
+-half second, it shows actual UTC/elapsed time,
++credential appears as a startup error in `runner.log`. It pins display activity
++to CPU 4 when available and gives the child CPUs 0/1 before its preflight.
++Roughly every half second, it shows actual UTC/elapsed time,
+ scheduler state, the latest saved controls and health, and three saved worker
+ observations. Missing data is shown as waiting. The display distinguishes
+ queue/held counts, application state, OS state, TID, runtime policy, actual CPU,
+diff --git a/docs/REPRODUCE.md b/docs/REPRODUCE.md
+index 879458aa..9b545936 100644
+--- a/docs/REPRODUCE.md
++++ b/docs/REPRODUCE.md
+@@ -331,7 +331,9 @@ is not Zoom. See the
+ plans; `run_campaign.py --plan PATH` serializes their finite runners. Review a
+ new plan before executing it. The driver checks plan, source, binary, manifest,
+ and prior receipt identity, skips only verified existing successes, and stops
+-at a failure. Do not edit a frozen plan or replace a failed run to continue it.
++at a failure. Campaign analysis checks both saved receipts against each run's
++checkpoint and verifies the raw input hashes before accepting recomputed
++metrics. Do not edit a frozen plan or replace a failed run to continue it.
+ An explicit analysis-only amendment is a separate provenance record, not a
+ silent overwrite or an exception that permits outcome-dependent exclusions.
+ Preserved calibration-001 preflight failure and calibration-002 terminal-counter
+diff --git a/scripts/analyze_campaign.py b/scripts/analyze_campaign.py
+index d045739e..245db2ba 100644
+--- a/scripts/analyze_campaign.py
++++ b/scripts/analyze_campaign.py
+@@ -381,7 +381,9 @@ def collect_run(spec, directory, plan, checkpoint):
+         receipt = json.loads(receipt_bytes)
+         saved = json.loads(integration_bytes)
+         saved_inputs = saved.get('input_sha256') if isinstance(saved, dict) else None
+-        if (not isinstance(saved_inputs, dict) or not saved_inputs or saved.get('passed') is not True):
++        if (not isinstance(saved_inputs, dict) or not saved_inputs or saved.get('passed') is not True
++                or not all(valid_sha(value) for value in saved_inputs.values())
++                or saved_inputs.get('verification.json') != checkpoint['receipt_sha256']):
+             record['issues'].append({'code':'checkpoint_integration_invalid'})
+             return record
+         integration = analyze_run(path)
+diff --git a/scripts/analyze_integration.py b/scripts/analyze_integration.py
+index 67d2491b..f14d6ae2 100644
+--- a/scripts/analyze_integration.py
++++ b/scripts/analyze_integration.py
+@@ -269,10 +269,16 @@ def corroborated_nice_exit(control, stage, frames, expected_count, worker_cpu,
+         next_time=following[0][1]
+         # Current controllers keep ticking and log which later frame confirmed
+         # the exit. Earlier controllers could wait inside the apply interval.
+-        if confirmation_ns is not None and not observed < confirmation_ns <= begin + NICE_EXIT_GRACE_NS:
+-            return None
++        confirmation_limit = end
++        if confirmation_ns is not None:
++            if not observed < confirmation_ns <= begin + NICE_EXIT_GRACE_NS or not any(
++                run == run_id and at == confirmation_ns and integer(frame[stage], 'worker_state') == 4
++                and integer(frame[stage], 'healthy') == 1 for run, at, frame in following
++            ):
++                return None
++            confirmation_limit = confirmation_ns
+         confirmed=next((i for i,(run,at,frame) in enumerate(following)
+-                        if run==run_id and (at==confirmation_ns if confirmation_ns is not None else observed<at<=end)
++                        if run==run_id and observed<at<=confirmation_limit
+                         and integer(frame[stage],'worker_state')==4
+                         and integer(frame[stage],'healthy')==1),None)
+         if confirmed is None:
+diff --git a/scripts/demo_capture.py b/scripts/demo_capture.py
+index 294a8c8f..394770d4 100644
+--- a/scripts/demo_capture.py
++++ b/scripts/demo_capture.py
+@@ -313,8 +313,8 @@ def capture(args):
+         cast.emit("\x1b[?25l")
+         emit()
+         log = (out/"runner.log").open("x")
+-        child = subprocess.Popen(command,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,
+-                                 preexec_fn=prepare_runner)
++        child = subprocess.Popen(command,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,
++                                 stderr=subprocess.STDOUT,preexec_fn=prepare_runner)
+         actions.append({"action":"spawn", "label":"runner", "pid":child.pid, "mono_ns":time.monotonic_ns()})
+         deadline = time.monotonic()+args.timeout+60
+         while child.poll() is None:
+diff --git a/scripts/test_campaign_analysis.py b/scripts/test_campaign_analysis.py
+index 1ecdd962..e54a2418 100644
+--- a/scripts/test_campaign_analysis.py
++++ b/scripts/test_campaign_analysis.py
+@@ -8,6 +8,7 @@ import unittest
+ 
+ from analyze_campaign import (MODES, RUNNER_HELPERS, VALIDATOR_PATH, analyze_campaign, collect_run, digest,
+                               paired_bootstrap, paired_comparisons)
++from analyze_integration import analyze_run
+ from test_integration_analysis import fixture
+ 
+ 
+@@ -103,13 +104,18 @@ class PairedAnalysisTests(unittest.TestCase):
+ 
+ 
+ class CampaignReceiptTests(unittest.TestCase):
++    def checkpoint(self, root, run_id):
++        run = root/'runs'/run_id
++        return {'id':run_id, 'passed':True, 'receipt_sha256':digest(run/'verification.json'),
++                'integration_sha256':digest(run/'integration.json')}
++
+     def freeze(self,path,plan):
+         path.write_text(json.dumps(plan))
+         frozen=digest(path)
+         (path.parent/'plan.sha256').write_text(f'{frozen}  plan.json\n')
+         (path.parent/'campaign-status.json').write_text(json.dumps({
+             'complete':True,'plan_sha256':frozen,
+-            'records':[{'id':spec['id'],'passed':True} for spec in plan['runs']]}))
++            'records':[self.checkpoint(path.parent, spec['id']) for spec in plan['runs']]}))
+ 
+     def create_plan(self,directory,modes=('linux',),blocks=1,role='calibration'):
+         directory=Path(directory)
+@@ -125,6 +131,9 @@ class CampaignReceiptTests(unittest.TestCase):
+                 fixture(run_path,mode)
+                 (run_path/'source-sha256.json').write_text(json.dumps(helpers))
+                 (run_path/'binary-sha256.json').write_text('{}')
++                analysis=analyze_run(run_path)
++                self.assertTrue(analysis['passed'], analysis['issues'])
++                (run_path/'integration.json').write_text(json.dumps(analysis))
+                 receipt=json.loads((run_path/'verification.json').read_text())
+                 manifest=directory/'manifests'/'fixed.csv'
+                 manifest.write_bytes((run_path/'manifest.csv').read_bytes())
+@@ -157,7 +166,6 @@ class CampaignReceiptTests(unittest.TestCase):
+                 (run/'source-sha256.json').write_text(json.dumps(archived))
+                 continue
+             (run/'integration-original.json').write_text('{"passed": false, "analysis_revision": "old-test"}')
+-            (run/'integration.json').write_text('{"passed": true, "analysis_revision": "new-test"}')
+             reused.append({'id':spec['id'],'original_run_path':str(path.parent/'original-runs'/spec['id']),
+                            'original_integration_sha256':digest(run/'integration-original.json'),
+                            'fresh_integration_sha256':digest(run/'integration.json'),
+@@ -196,11 +204,12 @@ class CampaignReceiptTests(unittest.TestCase):
+         with tempfile.TemporaryDirectory() as directory:
+             path,plan=self.create_plan(directory,('static',))
+             spec=copy.deepcopy(plan['runs'][0]);spec['static']='1000,1000,1000'
+-            result=collect_run(spec,Path(directory),plan)
++            checkpoint=self.checkpoint(path.parent,spec['id'])
++            result=collect_run(spec,path.parent,plan,checkpoint)
+             self.assertFalse(result['usable'])
+             self.assertIn('control_configuration_differs_from_plan',[issue['code'] for issue in result['issues']])
+             (Path(directory)/spec['manifest']).write_text('changed')
+-            result=collect_run(plan['runs'][0],Path(directory),plan)
++            result=collect_run(plan['runs'][0],path.parent,plan,checkpoint)
+             self.assertIn('planned_manifest_changed_or_missing',[issue['code'] for issue in result['issues']])
+ 
+     def test_frozen_binary_manifest_mismatch_rejected(self):
+@@ -209,7 +218,8 @@ class CampaignReceiptTests(unittest.TestCase):
+             plan['binary_sha256']={'target/bin':'abc'}
+             run=Path(directory)/'runs'/plan['runs'][0]['id']
+             (run/'binary-sha256.json').write_text(json.dumps({'target/bin':'def'}))
+-            result=collect_run(plan['runs'][0],Path(directory),plan)
++            spec=plan['runs'][0]
++            result=collect_run(spec,path.parent,plan,self.checkpoint(path.parent,spec['id']))
+             self.assertFalse(result['usable'])
+             self.assertIn('binary_differs_from_frozen_plan',[issue['code'] for issue in result['issues']])
+ 
+@@ -230,6 +240,48 @@ class CampaignReceiptTests(unittest.TestCase):
+             self.assertTrue(result['complete'],(result['issues'],result['failures']))
+             self.assertTrue(all(r['estimate']['n_pairs']==2 for r in result['comparisons']))
+ 
++    def test_checkpoint_rejects_a_changed_but_valid_completion_journal(self):
++        with tempfile.TemporaryDirectory() as directory:
++            plan,_=self.create_plan(directory,MODES,role='evaluation')
++            run=plan.parent/'runs'/'b1-cost'
++            journal=run/'requests.completions.csv'
++            journal.write_bytes(journal.read_bytes().replace(b'2500000000', b'2550000000'))
++            self.assertTrue(analyze_run(run)['passed'])
++            result=analyze_campaign(plan,resamples=10)
++            self.assertFalse(result['complete'])
++            self.assertEqual(result['failures'],[{'id':'b1-cost','issues':[
++                {'code':'checkpoint_input_hash_mismatch','files':[journal.name]}]}])
++            self.assertIsNone(next(c for c in result['comparisons'] if c['hypothesis']=='H1')['estimate'])
++
++    def test_checkpoint_requires_matching_saved_receipts(self):
++        for name in ('integration.json','verification.json'):
++            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
++                plan,_=self.create_plan(directory)
++                changed=plan.parent/'runs'/'b1-linux'/name
++                changed.write_bytes(changed.read_bytes()+b'\n')
++                result=analyze_campaign(plan,resamples=10)
++                self.assertFalse(result['complete'])
++                self.assertEqual(result['failures'][0]['issues'],
++                                 [{'code':'checkpoint_receipt_hash_mismatch','file':name}])
++
++    def test_complete_status_requires_an_unambiguous_checkpoint_per_run(self):
++        for change in ('missing','duplicate','no_hashes'):
++            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
++                plan,_=self.create_plan(directory)
++                path=plan.parent/'campaign-status.json'
++                status=json.loads(path.read_text())
++                records=status['records']
++                if change=='missing':
++                    records.clear()
++                elif change=='duplicate':
++                    records.append(records[0])
++                else:
++                    del records[0]['receipt_sha256']
++                path.write_text(json.dumps(status))
++                result=analyze_campaign(plan,resamples=10)
++                self.assertFalse(result['complete'])
++                self.assertEqual(result['usable_runs'],0)
++
+     def test_editing_plan_after_execution_blocks_all_effects(self):
+         with tempfile.TemporaryDirectory() as directory:
+             path,plan=self.create_plan(directory,MODES,blocks=2,role='evaluation')
+@@ -344,6 +396,9 @@ class CampaignReceiptTests(unittest.TestCase):
+                 self.amend_plan(path,plan)
+                 altered=path.parent/'runs'/'b1-cost'/filename
+                 altered.write_bytes(altered.read_bytes()+b'\n')
++                if filename=='integration.json':
++                    # A matching status hash cannot override the amendment's separate frozen hash.
++                    self.freeze(path,plan)
+                 result=analyze_campaign(path,resamples=100)
+                 failed=next(r for r in result['runs'] if r['id']=='b1-cost')
+                 self.assertIn(code,[i['code'] for i in failed['issues']])
+diff --git a/scripts/test_integration_analysis.py b/scripts/test_integration_analysis.py
+index 628c5e17..ed5bb05e 100644
+--- a/scripts/test_integration_analysis.py
++++ b/scripts/test_integration_analysis.py
+@@ -34,8 +34,9 @@ def control(epoch=1, health='healthy', mode='static', timestamp=1100*MS):
+     for index, stage in enumerate(STAGES):
+         row['weight_'+stage] = output[index]
+         row['published_'+stage] = output[index] if row['backend'] == 'bpos' else ''
+-        row['requested_nice_'+stage] = 0 if mode == 'nice' else ''
+-        row['actual_nice_'+stage] = 0 if mode == 'nice' else ''
++        priority = ((1, 0, -1)[index] if health == 'healthy' else 0) if mode == 'nice' else ''
++        row['requested_nice_'+stage] = priority
++        row['actual_nice_'+stage] = priority
+     return {key:str(value) for key,value in row.items()}
+ 
+ 
+@@ -184,7 +185,12 @@ class IntegrationTests(unittest.TestCase):
+         self.assert_issue(self.mutate('requests.observations.csv',lambda rows:rows[3].update(start_ticks='999')),'worker_identity_changed')
+ 
+     def test_nice_readback_must_match(self):
+-        self.assert_issue(self.mutate('weights.csv',lambda rows:rows[1].update(actual_nice_a='1'),'nice'),'nice_readback_mismatch')
++        self.assert_issue(self.mutate('weights.csv',lambda rows:rows[1].update(actual_nice_a='0'),'nice'),'nice_readback_mismatch')
++
++    def test_nice_request_must_match_weight_even_when_readback_agrees(self):
++        result=self.mutate('weights.csv',lambda rows:rows[1].update(requested_nice_a='0',actual_nice_a='0'),'nice')
++        self.assert_issue(result,'nice_request_weight_mismatch')
++        self.assertFalse(result['full_integration_verified'])
+ 
+     def test_nice_exit_skip_records_absence_without_inventing_readback(self):
+         publication,frames=nice_exit_fixture()
+@@ -223,6 +229,17 @@ class IntegrationTests(unittest.TestCase):
+         publication['update_end_ns']=str(1119*MS)
+         self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True))
+ 
++    def test_nice_exit_can_be_confirmed_on_a_later_tick_without_extending_apply_time(self):
++        publication,frames=nice_exit_fixture()
++        frames[0][2][0]['count']=8
++        active={stage:{**row,'count':9} for stage,row in frames[0][2].items()}
++        frames.insert(1,(88,1110*MS,active))
++        self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True))
++        proof=corroborated_nice_exit(publication,0,frames,10,1,complete_run=True,confirmation_ns=1120*MS)
++        self.assertEqual(proof['confirmed_observation_ns'],1120*MS)
++        self.assertEqual(proof['update_end_ns'],int(publication['update_end_ns']))
++        self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True,confirmation_ns=1110*MS))
++
+     def test_nice_exit_rejects_missing_or_ambiguous_completion_evidence(self):
+         changes=[
+             ('next_active',1,'worker_state',2),('next_unhealthy',1,'healthy',0),
+@@ -290,6 +307,33 @@ class IntegrationTests(unittest.TestCase):
+             (path/'verification.json').write_text(json.dumps(receipt))
+             self.assert_issue(analyze_run(path),'nice_identity_or_readback_missing')
+ 
++    def test_nice_exit_receipt_links_a_later_observation(self):
++        with tempfile.TemporaryDirectory() as directory:
++            path = fixture(directory,'nice')
++            controls = read_rows(path/'weights.csv')
++            controls[2]['actual_nice_a'] = ''
++            controls[-1] = control(4,'terminal','nice',2200*MS)
++            write_csv(path/'weights.csv', controls)
++            rows = read_rows(path/'requests.observations.csv')
++            rows[6].update(count='1', compute_cpu_ns=str(MS))
++            rows[9:9] = [{**row,'time_ns':str(2120*MS)} for row in rows[6:9]]
++            for row in rows[-3:]:
++                row.update(time_ns=str(2200*MS), last_sample_ns=str(2200*MS))
++            rows[-3]['last_sample_ns'] = str(2100*MS+500_000)
++            write_csv(path/'requests.observations.csv',rows)
++            completions = read_rows(path/'requests.completions.csv')
++            completions[-1]['finished_ns'] = str(2150*MS)
++            write_csv(path/'requests.completions.csv',completions)
++            self.assert_issue(analyze_run(path),'nice_identity_or_readback_missing')
++
++            log = path/'controller.log'
++            with log.open('a') as stream:
++                stream.write(f'[bpos-controller] nice_exit_confirmed epoch=3 stage=0 observed_mono_ns={2200*MS}\n')
++            result = analyze_run(path)
++            self.assertTrue(result['full_integration_verified'],result['issues'])
++            self.assertEqual(len(result['nice_lifecycle_skips']),1)
++            self.assertEqual(result['nice_lifecycle_skips'][0]['confirmed_observation_ns'],2200*MS)
++
+     def test_nice_missing_readback_while_active_still_fails(self):
+         result=self.mutate('weights.csv',lambda rows:rows[1].update(actual_nice_a=''),'nice')
+         self.assert_issue(result,'nice_identity_or_readback_missing')
+diff --git a/scripts/test_pipeline_analysis.py b/scripts/test_pipeline_analysis.py
+index 5e1e4cfc..1044c204 100644
+--- a/scripts/test_pipeline_analysis.py
++++ b/scripts/test_pipeline_analysis.py
+@@ -9,7 +9,8 @@ import unittest
+ 
+ from analyze_pipeline import (ARRIVAL_FIELDS, COMPLETION_FIELDS, analyze,
+                               clipped_area_ns, sweep_area_ns)
+-from workload_manifest import FIELDS, ITERATIONS, csv_bytes, generate, load_manifest, write_manifest
++from workload_manifest import (FIELDS, ITERATIONS, MAX_OPS_PER_MS, MAX_STAGE_ITERATIONS,
++                               csv_bytes, generate, load_manifest, write_manifest)
+ from validate_pipeline import (arrivals_match_manifest, cold_start_verified, counter_monotonicity,
+                                fallback_checks, observation_summary, snapshot_coherence, source_fallback_checks)
+ 
+@@ -47,6 +48,18 @@ class ManifestTests(unittest.TestCase):
+             with self.subTest(config=config), self.assertRaises(ValueError):
+                 generate(**config)
+ 
++    def test_stage_iteration_limit_matches_replay(self):
++        rows = generate(MAX_OPS_PER_MS, rate="1", phase_seconds="1", phases=1)
++        self.assertEqual(rows[0]['iterations_c'], MAX_STAGE_ITERATIONS)
++        with self.assertRaisesRegex(ValueError, 'ops-per-ms'):
++            generate(MAX_OPS_PER_MS+1, rate="1", phase_seconds="1", phases=1)
++        with tempfile.TemporaryDirectory() as directory:
++            path = Path(directory)/"work.csv"
++            rows[0]['iterations_c'] += 1
++            write_csv(path, FIELDS, rows)
++            with self.assertRaisesRegex(ValueError, 'stage operation count'):
++                load_manifest(path)
++
+     def test_hash_roundtrip_and_no_overwrite(self):
+         with tempfile.TemporaryDirectory() as directory:
+             path = Path(directory)/"work.csv"
+diff --git a/scripts/test_weight_analysis.py b/scripts/test_weight_analysis.py
+index 49ad3ad6..01b9cd35 100644
+--- a/scripts/test_weight_analysis.py
++++ b/scripts/test_weight_analysis.py
+@@ -9,8 +9,10 @@ from pathlib import Path
+ import tarfile
+ import tempfile
+ import unittest
++from unittest.mock import patch
+ 
+ from analyze_weight_step import analyze_trial, interpolate
++from weight_step import validation_lock
+ 
+ FIXTURE = Path(__file__).parent/'fixtures/weight-step-trial-01.tar.gz'
+ INPUTS = ('publications.csv','kernel.csv','cpu_samples.csv','phases.csv',
+@@ -52,6 +54,14 @@ class AnalysisTests(unittest.TestCase):
+         result = analyze_trial(self.trial,'steps',1)
+         self.assertTrue(result['passed'],json.dumps(result['violations']))
+ 
++    def test_samples_must_belong_to_the_registered_stage(self):
++        def change(rows):
++            one_worker = rows[0]['tid']
++            for sample in rows:
++                sample['tid'] = one_worker
++        with self.assertRaisesRegex(ValueError, 'CPU sample TID .* is not registered for stage'):
++            self.mutate('cpu_samples.csv',change)
++
+     def test_mixed_publication_is_rejected(self):
+         def change(rows):
+             e = next(r for r in rows if r['reason']=='0')
+@@ -78,5 +88,17 @@ class AnalysisTests(unittest.TestCase):
+         self.assertIn('incomplete_phase_sequence',result['violations'])
+ 
+ 
++class ValidationLockTests(unittest.TestCase):
++    def test_attach_and_userspace_runs_share_a_lock_in_both_directions(self):
++        with tempfile.TemporaryDirectory() as directory:
++            root = Path(directory)
++            with patch.multiple('weight_step', SCHEDULER_LOCK=root/'attach.lock', USERSPACE_LOCK_DIR=root):
++                for first_attaches in (False, True):
++                    with self.subTest(first_attaches=first_attaches), validation_lock(attach=first_attaches):
++                        with self.assertRaisesRegex(BlockingIOError, 'bpos-userspace-validation'):
++                            with validation_lock(attach=not first_attaches):
++                                self.fail('second run entered while the first held the CPU lock')
++
++
+ if __name__ == '__main__':
+     unittest.main()
+diff --git a/scripts/validate_pipeline.py b/scripts/validate_pipeline.py
+index bd1dbbc0..7d3257d6 100644
+--- a/scripts/validate_pipeline.py
++++ b/scripts/validate_pipeline.py
+@@ -37,7 +37,7 @@ import uuid
+ 
+ from analyze_pipeline import ARRIVAL_FIELDS, analyze
+ from weight_step import validation_lock
+-from workload_manifest import generate, write_manifest, load_manifest, read_integer_csv
++from workload_manifest import MAX_OPS_PER_MS, generate, write_manifest, load_manifest, read_integer_csv
+ 
+ ROOT = Path(__file__).resolve().parent.parent
+ BENCHMARK = ROOT / "target/release/bpos-benchmark"
+@@ -624,7 +624,7 @@ def main():
+     selected = args.cases.split(',') if args.cases else list(required)
+     if not selected or len(set(selected))!=len(selected) or any(name not in required for name in selected):
+         parser.error("invalid or duplicate selected case")
+-    if args.timeout_seconds<5 or args.phase_seconds<1.5 or args.ops_per_ms<=0 or args.ops_per_ms>100_000_000:
++    if args.timeout_seconds<5 or args.phase_seconds<1.5 or not 1<=args.ops_per_ms<=MAX_OPS_PER_MS:
+         parser.error("invalid timeout, phase duration, or operation count")
+     allowed = os.sched_getaffinity(0)
+     if args.worker_cpu==args.control_cpu or not {args.worker_cpu,args.control_cpu}<=allowed:

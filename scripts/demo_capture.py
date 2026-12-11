@@ -313,8 +313,8 @@ def capture(args):
         cast.emit("\x1b[?25l")
         emit()
         log = (out/"runner.log").open("x")
-        child = subprocess.Popen(command,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,
-                                 preexec_fn=prepare_runner)
+        child = subprocess.Popen(command,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,
+                                 stderr=subprocess.STDOUT,preexec_fn=prepare_runner)
         actions.append({"action":"spawn", "label":"runner", "pid":child.pid, "mono_ns":time.monotonic_ns()})
         deadline = time.monotonic()+args.timeout+60
         while child.poll() is None:

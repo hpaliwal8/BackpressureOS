@@ -1,0 +1,98 @@
+{
+  "passed": true,
+  "mode": "cost",
+  "error": null,
+  "commands": [
+    [
+      "/home/vboxuser/BackpressureOS/crates/bpos-loader/target/release/bpos-loader",
+      "/home/vboxuser/BackpressureOS/bpf/build/scx_bpos.bpf.o"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+      "--telemetry",
+      "/dev/shm/bpos-rlfyve7o/telemetry",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/observer-lock-20261211-NjdYWwrd/campaign/runs/b18-inside-cost/weights.csv",
+      "--mode",
+      "cost",
+      "--backend",
+      "bpos",
+      "--control-cpu",
+      "0",
+      "--interval-ms",
+      "20",
+      "--observation-ttl-ms",
+      "250",
+      "--max-seconds",
+      "95",
+      "--static",
+      "1000,1000,1000",
+      "--frozen",
+      "1,1,1.25"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+      "--manifest",
+      "/home/vboxuser/BackpressureOS/results/observer-lock-20261211-NjdYWwrd/campaign/runs/b18-inside-cost/manifest.csv",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/observer-lock-20261211-NjdYWwrd/campaign/runs/b18-inside-cost/requests.csv",
+      "--telemetry",
+      "/dev/shm/bpos-rlfyve7o/telemetry",
+      "--capacity",
+      "8",
+      "--worker-cpus",
+      "1",
+      "--generator-cpu",
+      "0",
+      "--delay-ms",
+      "1500",
+      "--require-controller",
+      "--sched-ext",
+      "--observer-read-under-lock"
+    ]
+  ],
+  "started_utc": "2026-12-11T02:09:05Z",
+  "before": {
+    "state": "disabled",
+    "ops": null
+  },
+  "schedstats_before": "0",
+  "proc_stat_before": "cpu  1267341 33054 106933 13602913 13212 0 78688 0 0 0\ncpu0 47701 0 41993 2403361 2572 0 70825 0 0 0\ncpu1 1131377 33046 21754 1325966 1701 0 1223 0 0 0\ncpu2 20441 1 10357 2437507 2168 0 2761 0 0 0\ncpu3 19894 0 11491 2479919 2708 0 2673 0 0 0\ncpu4 27458 5 10848 2474103 2620 0 754 0 0 0\ncpu5 20468 1 10488 2482055 1440 0 450 0 0 0\nintr 70320565 0 421313 14383109 0 0 0 3784 0 0 0 54705785 0 0 393209 658 0 0 412707 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 46189822\nbtime 1796929623\nprocesses 70385\nprocs_running 1\nprocs_blocked 0\nsoftirq 32800415 6 25473988 1341 667287 6725 0 1441 4956009 0 1693618\n",
+  "manifest_sha256": "8f02d90efe4a6eb92b9460b66038d886bc3378d9c1de575f9464d3e2b9957559",
+  "configuration": {
+    "manifest": "/home/vboxuser/BackpressureOS/results/observer-lock-20261211-NjdYWwrd/campaign/manifests/block-18-contended.csv",
+    "output": "/home/vboxuser/BackpressureOS/results/observer-lock-20261211-NjdYWwrd/campaign/runs/b18-inside-cost",
+    "mode": "cost",
+    "capacity": 8,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "timeout": 90,
+    "static": "1000,1000,1000",
+    "frozen": "1,1,1.25",
+    "diagnostics": false,
+    "observer_read_under_lock": true,
+    "profile_bpf": false,
+    "kill_controller_after_ms": 0
+  },
+  "schedstats_during": "0",
+  "observation_end_ns": 25341971505731,
+  "during": {
+    "state": "enabled",
+    "ops": "bpos"
+  },
+  "cleanup_errors": [],
+  "forced_benchmark_kill": false,
+  "benchmark_exit": 0,
+  "forced_controller_kill": false,
+  "controller_exit": 0,
+  "forced_loader_kill": false,
+  "loader_exit": 0,
+  "schedstats_after": "0",
+  "after": {
+    "state": "disabled",
+    "ops": null
+  },
+  "proc_stat_after": "cpu  1269168 33054 107270 13612669 13269 0 78829 0 0 0\ncpu0 47781 0 42067 2405172 2578 0 70954 0 0 0\ncpu1 1133018 33046 21770 1326317 1702 0 1225 0 0 0\ncpu2 20468 1 10409 2439388 2184 0 2763 0 0 0\ncpu3 19911 0 11550 2481844 2715 0 2678 0 0 0\ncpu4 27480 5 10893 2476038 2625 0 756 0 0 0\ncpu5 20508 1 10578 2483907 1463 0 450 0 0 0\nintr 70403948 0 422917 14400742 0 0 0 3796 0 0 0 54768092 0 0 394357 658 0 0 413386 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 46254507\nbtime 1796929623\nprocesses 70611\nprocs_running 2\nprocs_blocked 0\nsoftirq 32835048 6 25494779 1341 668192 6725 0 1441 4962671 0 1699893\n",
+  "remaining_pins": [],
+  "cleanup_passed": true
+}

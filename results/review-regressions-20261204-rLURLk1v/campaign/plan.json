@@ -1,0 +1,46 @@
+{
+  "schema": "bpos-campaign-v1",
+  "role": "calibration",
+  "frozen_before_execution": true,
+  "configuration": {
+    "capacity": 8,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "timeout": 20
+  },
+  "binary_sha256": {
+    "target/release/bpos-benchmark": "be73cfd7c835312e7e6c4ebfd55bbebe13ebfdf068cf99974ba15d2db7b0ea7b",
+    "target/release/bpos-controller": "cb5823046d446f8110bef9a745ab8abe2c72fc8ebef831bf21a2d230b3a1d30d",
+    "crates/bpos-loader/target/release/bpos-loader": "4449e0465930b69f959a4c61084c9937c7b670b62b4da4807d48d472db931e91",
+    "bpf/build/scx_bpos.bpf.o": "222d5f7a51586e66271d6e2ec30937f8baa769d44428a5c339cae5cc27be6afe"
+  },
+  "runner_source_sha256": {
+    "scripts/run_pipeline.py": "02c8793e323735e42cb9dcde8ca6137aead99ff6830b49e646fbdd371b608a4e",
+    "scripts/run_campaign.py": "a43eec61b35f656452aa622b29d92ad9802722b0568f242eb7b671e3fb2e43d1",
+    "scripts/prepare_campaign.py": "419f728e99bec83557602df2cd78b24e23758166e8dc4e4e79df6041026276cf",
+    "scripts/analyze_pipeline.py": "4d15046be171b793cf61918ae8a358a30a1e2a9826b838b2ee4c57dccc151cc6",
+    "scripts/workload_manifest.py": "1bed18310252f0d16df953fcad12b1539259c663711a3e3b0f1973e1fb29d4ff",
+    "scripts/analyze_integration.py": "6aec4d1592a8eeb993bf965065087cec6985d0f12647f53cb58bb1b4cee8d471",
+    "scripts/weight_step.py": "b387e689053329becc266c659214822fadcbef669e0f9ab37e1e4d0cb80fdc38"
+  },
+  "runs": [
+    {
+      "id": "linux",
+      "mode": "linux",
+      "diagnostics": false,
+      "manifest": "manifests/work.csv",
+      "manifest_sha256": "cf5d76baf963922131798972856d05a3083e2f5d64857a575b5a6599cabbd1f8",
+      "static": "600,900,1500",
+      "frozen": "1,1,1.25"
+    },
+    {
+      "id": "static",
+      "mode": "static",
+      "diagnostics": true,
+      "manifest": "manifests/work.csv",
+      "manifest_sha256": "cf5d76baf963922131798972856d05a3083e2f5d64857a575b5a6599cabbd1f8",
+      "static": "600,900,1500",
+      "frozen": "1,1,1.25"
+    }
+  ]
+}

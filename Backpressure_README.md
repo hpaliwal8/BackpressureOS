@@ -1,4 +1,4 @@
-# BackpressureOS — Rust userspace + C/eBPF scheduler
+ # BackpressureOS — Rust userspace + C/eBPF scheduler
 
 **Stony Brook University · CSE 506 · Fall 2026**
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Report cost of map update syscalls from bpos-controller CSV."""
+"""Summarize controller cadence and observed map publication time."""
 import argparse
 import csv
 from statistics import mean
+from analyze_integration import controller_tick_gaps, publication_bounds
 
 
 def percentile(x, q):
@@ -18,14 +19,22 @@ def main():
         data = list(csv.DictReader(f))
     if not data:
         raise SystemExit('No samples')
-    us = [float(row['map_update_us']) for row in data]
-    times = [int(row['time_ns']) for row in data]
-    duration = (times[-1] - times[0]) / 1e9 if len(times) > 1 else 0
-    print(f'Ticks: {len(us)}; observed tick rate: {(len(us)-1)/duration if duration else 0:.1f}/s')
-    print(f'Map update: mean={mean(us):.2f}us p95={percentile(us,.95):.2f}us '
+    gaps = controller_tick_gaps(data)
+    rate = f'{1e9/mean(gaps):.1f}/s' if gaps and sum(gaps)>0 else 'unavailable'
+    print(f'{len(data)} ticks, observed tick rate {rate}')
+    publications = [row for row in data if row.get('backend','bpos')=='bpos' and row.get('backend_ok','1')=='1']
+    if not publications:
+        print('No successful BPF map publications recorded.')
+        return
+    if 'map_publish_begin_ns' in data[0]:
+        intervals = [publication_bounds(row) for row in publications]
+        us = [(end-start)/1000 for start,end,_ in intervals]
+        label = 'Map publication call'
+    else:
+        us = [float(row['map_update_us']) for row in publications]
+        label = 'Historical map_update_us field (may include readback)'
+    print(f'{label} mean={mean(us):.2f}us p95={percentile(us,.95):.2f}us '
           f'p99={percentile(us,.99):.2f}us total={sum(us):.2f}us')
-    if all(v == 0 for v in us):
-        print('WARNING: dry-run. Pass --publish to controller while BPF map is pinned to measure syscalls.')
     print('Controller CPU cost is printed on stderr. Include sampler cost and whole-workload impact in final profiling.')
 
 

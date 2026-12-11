@@ -26,13 +26,15 @@ def main():
     p.add_argument('--role',choices=['calibration','pilot','evaluation'],required=True)
     p.add_argument('--blocks',type=int,required=True)
     p.add_argument('--constants',type=Path)
+    p.add_argument('--seed-offset', type=int, default=0,
+                   help='Shift the role-specific workload and random-order seeds for a new study.')
     args=p.parse_args()
     if not 1<=args.blocks<=100:p.error('blocks must be1..100')
     if args.role!='calibration' and args.constants is None:p.error('frozen calibration constants required')
     constants=json.loads(args.constants.read_text()) if args.constants else None
     if constants and not constants.get('calibration_verified'):p.error('calibration gates not met')
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=False)
-    role_seed={'calibration':310000,'pilot':420000,'evaluation':530000}[args.role]
+    role_seed={'calibration':310000,'pilot':420000,'evaluation':530000}[args.role] + args.seed_offset
     rng=random.Random(role_seed)
     phases=3 if args.role=='calibration' else 6
     plan={'schema':'bpos-campaign-v1','role':args.role,'frozen_before_execution':True,

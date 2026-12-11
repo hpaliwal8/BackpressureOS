@@ -201,7 +201,11 @@ fn write_nice(tid: u32, value: i32) -> io::Result<()> {
     Ok(())
 }
 fn source_identity(snapshot: &Snapshot) -> (u64, u32, u64) {
-    (snapshot.run_id, snapshot.source_pid, snapshot.source_start_ticks)
+    (
+        snapshot.run_id,
+        snapshot.source_pid,
+        snapshot.source_start_ticks,
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,12 +271,47 @@ fn unconfirmed_nice_exit() -> io::Error {
     io::Error::other("nice worker disappeared without a matching finished observation")
 }
 
+struct ControlDecision<'a> {
+    weights: [u32; STAGES],
+    health: &'static str,
+    trusted: Option<&'a Snapshot>,
+    age_clock_ns: u64,
+}
+
+impl ControlDecision<'_> {
+    fn recheck_age(&mut self, at: u64, ttl_ns: u64) {
+        if let Some(snapshot) = self.trusted {
+            self.age_clock_ns = at;
+            if at - snapshot.observed_mono_ns > ttl_ns {
+                self.weights = [EQUAL_WEIGHT; STAGES];
+                self.health = "observation_expired";
+                self.trusted = None;
+            }
+        }
+    }
+
+    fn publication_vector(
+        &mut self,
+        epoch: u32,
+        backend_begin: u64,
+        publish_begin: u64,
+        ttl_ns: u64,
+    ) -> WeightVector {
+        self.recheck_age(publish_begin, ttl_ns);
+        WeightVector {
+            epoch,
+            stage: self.weights,
+            updated_mono_ns: backend_begin,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Applied {
     nice_requested: [Option<i32>; 3],
     nice_actual: [Option<i32>; 3],
     published: [Option<u32>; 3],
-    map_update_ns: u64,
+    map_publication: Option<(u64, u64)>,
 }
 struct Backend {
     kind: BackendKind,
@@ -295,36 +334,42 @@ impl Backend {
             finished: false,
         })
     }
-    fn reset_workers(&mut self) -> io::Result<()> {
+    fn update_nice_members(
+        &mut self,
+        new_members: [Option<WorkerIdentity>; STAGES],
+        mut set_nice: impl FnMut(WorkerIdentity, i32) -> io::Result<Option<i32>>,
+    ) -> io::Result<()> {
         let mut first_error = None;
         for member in &mut self.members {
-            if let Some(worker) = *member {
-                match worker.set_nice(0) {
-                    Ok(_) => *member = None,
-                    Err(e) => {
-                        eprintln!(
-                            "[bpos-controller] nice reset tid={} failed: {e}",
-                            worker.tid
-                        );
-                        if first_error.is_none() {
-                            first_error = Some(e);
-                        }
-                    }
+            let Some(worker) = *member else { continue };
+            if new_members.contains(member) {
+                continue;
+            }
+            match set_nice(worker, 0) {
+                Ok(_) => *member = None,
+                Err(e) => {
+                    eprintln!(
+                        "[bpos-controller] nice reset tid={} failed: {e}",
+                        worker.tid
+                    );
+                    first_error.get_or_insert(e);
                 }
             }
         }
         if let Some(e) = first_error {
-            Err(e)
-        } else {
-            Ok(())
+            return Err(e);
         }
+        self.members = new_members;
+        Ok(())
     }
     fn observe_nice_exits(&mut self, current: Option<&Snapshot>, now: u64) -> io::Result<()> {
         for (stage, pending) in self.pending_nice_exits.iter_mut().enumerate() {
             let Some(exit) = *pending else { continue };
             if let Some(snapshot) = current {
                 if source_identity(snapshot) != exit.source {
-                    return Err(io::Error::other("source changed while confirming a nice worker exit"));
+                    return Err(io::Error::other(
+                        "source changed while confirming a nice worker exit",
+                    ));
                 }
                 if snapshot.healthy
                     && snapshot.observed_mono_ns > exit.observed_ns
@@ -353,28 +398,26 @@ impl Backend {
 
     fn apply(
         &mut self,
-        weights: [u32; 3],
+        decision: &mut ControlDecision<'_>,
         epoch: u32,
         now: u64,
-        trusted: Option<&Snapshot>,
+        ttl_ns: u64,
     ) -> io::Result<Applied> {
         let mut result = Applied::default();
         match self.kind {
             BackendKind::Dry => {}
             BackendKind::Bpos => {
                 let map = self.map.as_ref().expect("bpos map initialized");
-                let vector = WeightVector {
-                    epoch,
-                    stage: weights,
-                    updated_mono_ns: now,
-                };
+                // Qualify at the lower bound of the map submission itself.
+                // The wire timestamp stays anchored at backend entry.
                 let publish_begin = mono_ns();
+                let vector = decision.publication_vector(epoch, now, publish_begin, ttl_ns);
                 map.publish(vector)?;
-                result.map_update_ns = mono_ns() - publish_begin;
+                result.map_publication = Some((publish_begin, mono_ns()));
                 let actual = map.read()?;
                 if actual.present != 1
                     || actual.value.epoch != epoch
-                    || actual.value.stage != weights
+                    || actual.value.stage != vector.stage
                     || actual.value.updated_mono_ns != now
                 {
                     return Err(io::Error::other(
@@ -384,6 +427,7 @@ impl Backend {
                 result.published = actual.value.stage.map(Some);
             }
             BackendKind::Nice => {
+                let trusted = decision.trusted;
                 if let Some(snapshot) = trusted {
                     let new_members = std::array::from_fn(|i| {
                         if snapshot.worker_state[i] == WORKER_FINISHED {
@@ -393,16 +437,16 @@ impl Backend {
                         }
                     });
                     if new_members != self.members {
-                        self.reset_workers()?;
-                        self.members = new_members;
+                        self.update_nice_members(new_members, WorkerIdentity::set_nice)?;
                     }
                 }
-                let requested = weights_to_nice(weights);
+                let requested = weights_to_nice(decision.weights);
                 for (i, worker) in self.members.iter().enumerate() {
                     result.nice_requested[i] = Some(requested[i]);
                     if let Some(worker) = worker {
                         result.nice_actual[i] = worker.set_nice(requested[i])?;
-                        if let Some(snapshot) = trusted.filter(|_| result.nice_actual[i].is_none()) {
+                        if let Some(snapshot) = trusted.filter(|_| result.nice_actual[i].is_none())
+                        {
                             // Wait for the observer on later ticks while
                             // continuing to refresh priorities for survivors.
                             self.pending_nice_exits[i].get_or_insert(PendingNiceExit {
@@ -421,7 +465,7 @@ impl Backend {
     }
     fn finish(&mut self, epoch: u32) -> io::Result<()> {
         if self.kind == BackendKind::Nice {
-            self.reset_workers()?;
+            self.update_nice_members([None; STAGES], WorkerIdentity::set_nice)?;
             if self.has_pending_nice_exits() {
                 return Err(unconfirmed_nice_exit());
             }
@@ -441,7 +485,7 @@ impl Drop for Backend {
     fn drop(&mut self) {
         if !self.finished {
             if self.kind == BackendKind::Nice {
-                if let Err(e) = self.reset_workers() {
+                if let Err(e) = self.update_nice_members([None; STAGES], WorkerIdentity::set_nice) {
                     eprintln!("[bpos-controller] shutdown restoration FAILED: {e}");
                 }
             }
@@ -547,7 +591,8 @@ impl Tracking {
             self.last_count = s.count;
             self.last_cpu = s.compute_cpu_ns;
             self.last_observed = s.observed_mono_ns;
-            return ([1000; 3], reason);
+            self.policy.record_equal_output(now);
+            return ([EQUAL_WEIGHT; STAGES], reason);
         }
         self.last_count = s.count;
         self.last_cpu = s.compute_cpu_ns;
@@ -557,11 +602,21 @@ impl Tracking {
             relative.count[i] -= self.baseline_count[i];
             relative.compute_cpu_ns[i] -= self.baseline_cpu[i];
         }
-        let fresh = relative.count.iter().all(|v| *v > 0);
-        if !fresh {
-            return ([1000; 3], "cold_start");
+        // Feed each new stage delta to the estimator even while another
+        // stage is still cold. Only the published output waits for readiness.
+        let weights = self.policy.tick(&relative, now);
+        let ready = match c.mode {
+            Mode::Equal | Mode::Static => !relative.count.contains(&0),
+            Mode::Cost | Mode::Frozen | Mode::Full => {
+                self.policy.costs().iter().all(Option::is_some)
+            }
+        };
+        if ready {
+            (weights, "healthy")
+        } else {
+            self.policy.record_equal_output(now);
+            ([EQUAL_WEIGHT; STAGES], "cold_start")
         }
-        (self.policy.tick(&relative, now), "healthy")
     }
 }
 fn optional<T: std::fmt::Display>(value: Option<T>) -> String {
@@ -627,7 +682,7 @@ fn run() -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let mut csv = File::create_new(&c.output)?;
-    writeln!(csv,"time_ns,epoch,backend,run_id,source_pid,health,observed_mono_ns,observation_age_ms,weight_a,weight_b,weight_c,queued_a,queued_b,queued_c,held_a,held_b,held_c,completed,sample_age_a_ms,sample_age_b_ms,sample_age_c_ms,update_begin_ns,update_end_ns,backend_update_us,map_update_us,backend_ok,published_a,published_b,published_c,requested_nice_a,requested_nice_b,requested_nice_c,actual_nice_a,actual_nice_b,actual_nice_c,controller_cpu_ns")?;
+    writeln!(csv,"time_ns,epoch,backend,run_id,source_pid,health,observed_mono_ns,observation_age_ms,weight_a,weight_b,weight_c,queued_a,queued_b,queued_c,held_a,held_b,held_c,completed,sample_age_a_ms,sample_age_b_ms,sample_age_c_ms,update_begin_ns,update_end_ns,backend_update_us,map_update_us,backend_ok,published_a,published_b,published_c,requested_nice_a,requested_nice_b,requested_nice_c,actual_nice_a,actual_nice_b,actual_nice_c,controller_cpu_ns,tick_start_ns,map_publish_begin_ns,map_publish_end_ns")?;
     let mut backend = Backend::new(c.backend)?;
     let mut telemetry = None;
     let mut tracking = Tracking::new(&c);
@@ -640,23 +695,28 @@ fn run() -> io::Result<()> {
     let observation_ttl_ns = c.observation_ttl_ms * 1_000_000;
     eprintln!("[bpos-controller] mode={:?} backend={} interval_ms={} observation_ttl_ms={} static={:?} frozen={:?}",c.mode,c.backend.label(),c.interval_ms,c.observation_ttl_ms,c.static_weights,c.frozen);
     while start.elapsed() < Duration::from_secs(c.max_seconds) && !STOP.load(Ordering::Relaxed) {
-        let (mut health, snapshot) = open_current(&mut telemetry, &c.telemetry);
-        let mut now = mono_ns();
-        let mut weights = [EQUAL_WEIGHT; STAGES];
-        let mut trusted = None;
+        let tick_start = mono_ns();
+        let (mapping_health, snapshot) = open_current(&mut telemetry, &c.telemetry);
+        let now = mono_ns();
+        let mut decision = ControlDecision {
+            weights: [EQUAL_WEIGHT; STAGES],
+            health: mapping_health,
+            trusted: None,
+            age_clock_ns: now,
+        };
         let mut next_tracking = None;
         if let Some(s) = snapshot.as_ref() {
-            health = snapshot_health(s, now, observation_ttl_ns);
-            if health == "healthy" {
-                health = identity_health(s);
+            decision.health = snapshot_health(s, now, observation_ttl_ns);
+            if decision.health == "healthy" {
+                decision.health = identity_health(s);
             }
-            if health == "healthy" {
-                trusted = Some(s);
+            if decision.health == "healthy" {
+                decision.trusted = Some(s);
                 if s.done {
-                    health = "terminal";
+                    decision.health = "terminal";
                 } else {
                     let mut candidate = tracking.clone();
-                    (weights, health) = candidate.output(s, now, &c);
+                    (decision.weights, decision.health) = candidate.output(s, now, &c);
                     next_tracking = Some(candidate);
                 }
             }
@@ -666,21 +726,28 @@ fn run() -> io::Result<()> {
             .ok_or_else(|| io::Error::other("publication epoch overflow"))?;
         let exit_status = backend.observe_nice_exits(snapshot.as_ref(), mono_ns());
         let update_begin = mono_ns();
-        if let Some(s) = trusted {
-            // Identity checks and policy computation take time. Qualify the
-            // observation again at the timestamp used for publication.
-            now = update_begin;
-            if now - s.observed_mono_ns > observation_ttl_ns {
-                health = "observation_expired";
-                weights = [EQUAL_WEIGHT; STAGES];
-                trusted = None;
-                next_tracking = None;
-            }
-        }
-        let applied = exit_status.and_then(|()| backend.apply(weights, epoch, update_begin, trusted));
+        decision.recheck_age(update_begin, observation_ttl_ns);
+        let applied = exit_status
+            .and_then(|()| backend.apply(&mut decision, epoch, update_begin, observation_ttl_ns));
         let update_end = mono_ns();
-        if let Some(candidate) = next_tracking {
-            tracking = candidate;
+        let ControlDecision {
+            weights,
+            health,
+            trusted,
+            age_clock_ns: now,
+        } = decision;
+        if let Ok(result) = &applied {
+            if let Some(candidate) = next_tracking.filter(|_| trusted.is_some()) {
+                tracking = candidate;
+            }
+            if health != "healthy" {
+                // Recovery starts from the last equal output. A rejected
+                // observation must never advance the estimator's counters.
+                let equal_at = result
+                    .map_publication
+                    .map_or(update_begin, |(begin, _)| begin);
+                tracking.policy.record_equal_output(equal_at);
+            }
         }
         let update_ns = update_end - update_begin;
         update_total_ns += update_ns;
@@ -706,9 +773,12 @@ fn run() -> io::Result<()> {
         let actual =
             std::array::from_fn::<_, 3, _>(|i| optional(values.and_then(|v| v.nice_actual[i])));
         let update_us = update_ns as f64 / 1000.0;
-        let map_update_us = values.map_or(0.0, |v| v.map_update_ns as f64 / 1000.0);
+        let publication = values.and_then(|v| v.map_publication);
+        let map_update_us = publication.map_or(0.0, |(begin, end)| (end - begin) as f64 / 1000.0);
+        let publish_begin = optional(publication.map(|(begin, _)| begin));
+        let publish_end = optional(publication.map(|(_, end)| end));
         let terminal = health == "terminal";
-        writeln!(csv,"{now},{epoch},{},{},{},{health},{},{age:.6},{},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{update_begin},{update_end},{update_us:.6},{:.6},{},{},{},{},{},{},{},{},{},{},{}",
+        writeln!(csv,"{now},{epoch},{},{},{},{health},{},{age:.6},{},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{update_begin},{update_end},{update_us:.6},{:.6},{},{},{},{},{},{},{},{},{},{},{},{tick_start},{publish_begin},{publish_end}",
             c.backend.label(),s.run_id,s.source_pid,s.observed_mono_ns,weights[0],weights[1],weights[2],
             s.queued[0],s.queued[1],s.queued[2],s.held[0],s.held[1],s.held[2],s.completed,ages[0],ages[1],ages[2],
             map_update_us,u32::from(applied.is_ok()),
@@ -775,6 +845,46 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn test_decision<'a>(
+        weights: [u32; STAGES],
+        health: &'static str,
+        trusted: Option<&'a Snapshot>,
+        at: u64,
+    ) -> ControlDecision<'a> {
+        ControlDecision {
+            weights,
+            health,
+            trusted,
+            age_clock_ns: at,
+        }
+    }
+    #[test]
+    fn bpf_submission_rechecks_age_and_preserves_wire_timestamp() {
+        let snapshot = healthy();
+        let ttl = 250_000_000;
+        let deadline = snapshot.observed_mono_ns + ttl;
+        let backend_begin = deadline - 1_000_000;
+        for (health, output) in [
+            ("healthy", [800, 1000, 1200]),
+            ("terminal", [EQUAL_WEIGHT; STAGES]),
+        ] {
+            let mut decision = test_decision(output, health, Some(&snapshot), backend_begin);
+            decision.recheck_age(backend_begin, ttl);
+            let at_boundary = decision.publication_vector(42, backend_begin, deadline, ttl);
+            assert_eq!(at_boundary.stage, output);
+            assert_eq!(at_boundary.updated_mono_ns, backend_begin);
+            assert_eq!(decision.health, health);
+            assert!(decision.trusted.is_some());
+            assert_eq!(decision.age_clock_ns, deadline);
+            let expired = decision.publication_vector(43, backend_begin, deadline + 1, ttl);
+            assert_eq!(expired.epoch, 43);
+            assert_eq!(expired.updated_mono_ns, backend_begin);
+            assert_eq!(expired.stage, [EQUAL_WEIGHT; STAGES]);
+            assert_eq!(decision.health, "observation_expired");
+            assert!(decision.trusted.is_none());
+            assert_eq!(decision.age_clock_ns, deadline + 1);
+        }
+    }
     fn healthy() -> Snapshot {
         Snapshot {
             run_id: 1,
@@ -836,6 +946,7 @@ mod tests {
     #[test]
     fn nice_conversion_is_discrete_and_relative() {
         assert_eq!(weights_to_nice([1000; 3]), [0; 3]);
+        assert_eq!(weights_to_nice([800, 1000, 1200]), [1, 0, -1]);
         let nice = weights_to_nice([1500, 750, 750]);
         assert!(nice[0] < nice[1]);
         assert_eq!(nice[1], nice[2]);
@@ -856,6 +967,142 @@ mod tests {
             last = next;
         }
     }
+
+    #[test]
+    fn nice_membership_resets_only_departing_identities() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(|tid| WorkerIdentity {
+            tid,
+            start_ticks: 1,
+        });
+        let mut backend = Backend::new(BackendKind::Dry).unwrap();
+        backend.members = [Some(a), Some(b), Some(c)];
+        let mut calls = Vec::new();
+        for (members, expected) in [
+            ([None, Some(b), Some(c)], vec![a]),
+            ([Some(b), None, Some(d)], vec![c]),
+            ([None; STAGES], vec![b, d]),
+        ] {
+            calls.clear();
+            backend
+                .update_nice_members(members, |worker, priority| {
+                    assert_eq!(priority, 0);
+                    calls.push(worker);
+                    Ok(Some(priority))
+                })
+                .unwrap();
+            assert_eq!(backend.members, members);
+            assert_eq!(calls, expected);
+        }
+    }
+
+    #[test]
+    fn failed_membership_reset_retains_ownership_for_cleanup() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(|tid| WorkerIdentity {
+            tid,
+            start_ticks: 1,
+        });
+        let mut backend = Backend::new(BackendKind::Dry).unwrap();
+        backend.members = [Some(a), Some(b), Some(c)];
+        let mut calls = Vec::new();
+        let result = backend.update_nice_members([Some(d), Some(b), None], |worker, _| {
+            calls.push(worker);
+            if worker == a {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(None) // c exited before reset.
+            }
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(calls, [a, c]);
+        assert_eq!(backend.members, [Some(a), Some(b), None]);
+        calls.clear();
+        backend
+            .update_nice_members([None; STAGES], |worker, priority| {
+                calls.push(worker);
+                Ok(Some(priority))
+            })
+            .unwrap();
+        assert_eq!(calls, [a, b]);
+        assert_eq!(backend.members, [None; STAGES]);
+    }
+
+    #[test]
+    fn pending_nice_exit_allows_fallback_ticks_before_confirmation() {
+        let mut snapshot = healthy();
+        snapshot.worker_tids[0] = u32::MAX;
+        snapshot.worker_start_ticks[0] = 42;
+        snapshot.worker_state = [2, WORKER_FINISHED, WORKER_FINISHED];
+        let applied_at = snapshot.observed_mono_ns;
+        let mut backend = Backend::new(BackendKind::Nice).unwrap();
+        let applied = backend
+            .apply(
+                &mut test_decision([800, 1000, 1200], "healthy", Some(&snapshot), applied_at),
+                1,
+                applied_at,
+                250_000_000,
+            )
+            .unwrap();
+        assert_eq!(applied.nice_actual[0], None);
+        assert!(backend.has_pending_nice_exits());
+
+        let after_ttl = applied_at + 250_000_001;
+        assert_eq!(
+            snapshot_health(&snapshot, after_ttl, 250_000_000),
+            "observation_expired"
+        );
+        backend
+            .observe_nice_exits(Some(&snapshot), after_ttl)
+            .unwrap();
+        let fallback = backend
+            .apply(
+                &mut test_decision([1000; STAGES], "observation_expired", None, after_ttl),
+                2,
+                after_ttl,
+                250_000_000,
+            )
+            .unwrap();
+        assert_eq!(fallback.nice_requested, [Some(0); STAGES]);
+        assert!(backend.has_pending_nice_exits());
+
+        snapshot.worker_state[0] = WORKER_FINISHED;
+        snapshot.observed_mono_ns = after_ttl + 1;
+        snapshot.worker_start_ticks[0] += 1;
+        backend
+            .observe_nice_exits(Some(&snapshot), snapshot.observed_mono_ns)
+            .unwrap();
+        assert!(backend.has_pending_nice_exits());
+        snapshot.worker_start_ticks[0] -= 1;
+        backend
+            .observe_nice_exits(Some(&snapshot), snapshot.observed_mono_ns + 1)
+            .unwrap();
+        assert!(!backend.has_pending_nice_exits());
+        backend.finish(3).unwrap();
+    }
+
+    #[test]
+    fn unconfirmed_nice_exit_fails_at_deadline_and_prevents_successful_finish() {
+        let mut snapshot = healthy();
+        snapshot.worker_tids[0] = u32::MAX;
+        snapshot.worker_start_ticks[0] = 42;
+        snapshot.worker_state = [2, WORKER_FINISHED, WORKER_FINISHED];
+        let applied_at = snapshot.observed_mono_ns;
+        let mut backend = Backend::new(BackendKind::Nice).unwrap();
+        backend
+            .apply(
+                &mut test_decision([1000; STAGES], "healthy", Some(&snapshot), applied_at),
+                1,
+                applied_at,
+                250_000_000,
+            )
+            .unwrap();
+        let deadline = applied_at + NICE_EXIT_GRACE_NS;
+        backend.observe_nice_exits(None, deadline - 1).unwrap();
+        assert!(backend
+            .observe_nice_exits(Some(&snapshot), deadline)
+            .is_err());
+        assert!(backend.finish(2).is_err());
+    }
+
     #[test]
     fn restart_requires_new_samples_and_resets_static_output() {
         let mut c = cfg();
@@ -898,6 +1145,86 @@ mod tests {
             track.output(&s, 1_020_000_000, &c),
             ([1000; 3], "counter_reset")
         );
+    }
+    #[test]
+    fn adaptive_startup_waits_for_an_accepted_delta_at_every_stage() {
+        for mode in [
+            Mode::Cost,
+            Mode::Frozen,
+            Mode::Full,
+            Mode::Equal,
+            Mode::Static,
+        ] {
+            let mut c = cfg();
+            c.mode = mode;
+            let mut tracking = Tracking::new(&c);
+            let mut s = healthy();
+            s.count = [10; STAGES];
+            s.compute_cpu_ns = [1_000_000; STAGES];
+            tracking.output(&s, s.observed_mono_ns, &c);
+            s.observed_mono_ns += 20_000_000;
+            s.count = [11; STAGES];
+            s.compute_cpu_ns = [1_000_099, 1_500_000, 1_800_000];
+            let decision = tracking.output(&s, s.observed_mono_ns, &c);
+            match mode {
+                Mode::Static => assert_eq!(decision, (c.static_weights, "healthy")),
+                Mode::Equal => assert_eq!(decision, ([EQUAL_WEIGHT; STAGES], "healthy")),
+                _ => {
+                    assert_eq!(decision, ([EQUAL_WEIGHT; STAGES], "cold_start"));
+                    assert_eq!(
+                        tracking.policy.costs(),
+                        [None, Some(500_000.0), Some(800_000.0)]
+                    );
+                    s.observed_mono_ns += 20_000_000;
+                    s.count[0] += 1;
+                    s.compute_cpu_ns[0] += 100;
+                    assert_eq!(tracking.output(&s, s.observed_mono_ns, &c).1, "healthy");
+                    assert_eq!(tracking.policy.costs()[0], Some(100.0));
+                }
+            }
+        }
+    }
+    #[test]
+    fn staggered_startup_preserves_per_stage_cost_history() {
+        let c = cfg();
+        let mut tracking = Tracking::new(&c);
+        let mut s = healthy();
+        tracking.output(&s, s.observed_mono_ns, &c);
+        s.observed_mono_ns += 20_000_000;
+        s.count = [1, 1, 0];
+        s.compute_cpu_ns = [100_000, 400_000, 0];
+        assert_eq!(
+            tracking.output(&s, s.observed_mono_ns, &c),
+            ([EQUAL_WEIGHT; STAGES], "cold_start")
+        );
+        assert_eq!(tracking.policy.costs()[0], Some(100_000.0));
+        for _ in 0..9 {
+            s.observed_mono_ns += 20_000_000;
+            assert_eq!(tracking.output(&s, s.observed_mono_ns, &c).1, "cold_start");
+        }
+        s.observed_mono_ns += 20_000_000;
+        s.count = [2, 2, 1];
+        s.compute_cpu_ns = [1_000_000, 800_000, 400_000];
+        assert_eq!(tracking.output(&s, s.observed_mono_ns, &c).1, "healthy");
+        let expected = 900_000.0 - 800_000.0 * (-2.0_f64).exp();
+        assert!((tracking.policy.costs()[0].unwrap() - expected).abs() < 1e-6);
+    }
+    #[test]
+    fn first_adaptive_step_uses_elapsed_time_since_the_equal_baseline() {
+        for (elapsed_ms, expected) in [(1, [1009, 996, 995]), (1000, [1950, 600, 450])] {
+            let mut c = cfg();
+            c.mode = Mode::Cost;
+            let mut tracking = Tracking::new(&c);
+            let mut s = healthy();
+            tracking.output(&s, s.observed_mono_ns, &c);
+            s.observed_mono_ns += elapsed_ms * 1_000_000;
+            s.count = [1; STAGES];
+            s.compute_cpu_ns = [600_000, 150_000, 100_000];
+            assert_eq!(
+                tracking.output(&s, s.observed_mono_ns, &c),
+                (expected, "healthy")
+            );
+        }
     }
     #[test]
     fn healthy_idle_preserves_cost_estimates() {

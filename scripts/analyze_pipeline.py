@@ -17,11 +17,10 @@ import hashlib
 import json
 from pathlib import Path
 
-from workload_manifest import ITERATIONS, SCHEMA, load_manifest, read_integer_csv
+from workload_manifest import DEFAULT_WINDOW_NS, ITERATIONS, SCHEMA, load_manifest, read_integer_csv
 
 ARRIVAL_FIELDS = ["id", "phase", "intended_ns", *ITERATIONS]
 COMPLETION_FIELDS = ["id", "finished_ns"]
-DEFAULT_WINDOW_NS = 1_500_000_000
 
 
 def clipped_area_ns(lifetimes, start_ns, end_ns):

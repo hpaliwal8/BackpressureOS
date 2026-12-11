@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import sys
 
+from workload_manifest import frozen_cohorts, frozen_windows_match
 
 BINARY_PATHS = {"target/release/bpos-benchmark", "target/release/bpos-controller",
                 "crates/bpos-loader/target/release/bpos-loader", "bpf/build/scx_bpos.bpf.o"}
@@ -223,6 +224,8 @@ def select(plan_path):
             require(inputs.digest(base / filename) == analysis["input_sha256"][key], f"{name}: changed metric input {filename}")
         require(integration["completion"] == analysis, f"{name}: saved and integration completion analyses differ")
         value = checked_primary(analysis, spec, configuration)
+        cohorts = frozen_cohorts(inputs.path(spec["manifest"]), configuration, spec["regime"])
+        require(frozen_windows_match(cohorts, analysis), f"{name}: transition windows differ from the frozen workload")
         require(analysis["coverage"]["expected_requests"] == manifest_meta["request_count"],
                 f"{name}: expected request count differs from manifest metadata")
         metrics[family][index][cell] = value

@@ -81,6 +81,13 @@ The review fixes change the benchmark, controller, and runner sources. Use a
 fresh plan for runs with those changes. Archived trials retain the source and
 binary hashes under which they were run.
 
+The December 4 verifier checks observation age at the start of the backend
+update. It accepts 629 archived evaluation-003 runs and withholds the quiet
+full-versus-frozen comparison. The other 14 estimates match the November 30
+analysis. The variance pilot still selects 30 blocks with recomputed metrics
+from checkpointed raw traces.
+[Evaluation recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json) · [Pilot recheck](../results/review-fixes-20261204-jMot0g/repetition-plan.json)
+
 ## Build and smoke, after the campaign finishes
 
 Install the Linux build prerequisites described in the historical
@@ -329,9 +336,12 @@ is not Zoom. See the
 
 `prepare_campaign.py --role calibration|pilot|evaluation` generates new frozen
 plans; `run_campaign.py --plan PATH` serializes their finite runners. Review a
-new plan before executing it. The driver checks plan, source, binary, manifest,
-and prior receipt identity, skips only verified existing successes, and stops
-at a failure. Do not edit a frozen plan or replace a failed run to continue it.
+new plan before executing it. On resume, the driver checks each checkpointed
+run's receipts and raw hashes in frozen plan order. Missing or changed evidence
+stops the campaign, and newly verified successes append to the existing
+checkpoint. Campaign analysis checks both saved receipts against each run's
+checkpoint and verifies the raw input hashes before accepting recomputed
+metrics. Do not edit a frozen plan or replace a failed run to continue it.
 An explicit analysis-only amendment is a separate provenance record, not a
 silent overwrite or an exception that permits outcome-dependent exclusions.
 Preserved calibration-001 preflight failure and calibration-002 terminal-counter
@@ -339,12 +349,11 @@ race are engineering history; calibration-003 is the current successful sample.
 
 ## Campaign analysis, figures, and report
 
-Fresh evaluation-003 and analysis are complete. The
-[driver receipt](../results/study-004/verification.json) passed at 21:28:25 UTC;
-[analysis.json](../results/m5-evaluation-003/analysis/analysis.json) records
-630/630 usable runs, no issues/failures, and all 15 contrasts. Every primary and
-paired-percentage interval includes zero. Do not use evaluation-001/002 as the
-final performance sample or combine their surviving prefix with evaluation-003.
+The November 30 analysis recorded 630 usable runs and 15 contrasts at the time
+of execution. The December 4 recheck accepts 629 and reports 14 contrasts.
+Every available primary and paired-percentage interval includes zero. Use
+evaluation-003 for the available held-out estimates and retain evaluation-001/002
+as interrupted trials. [Original driver receipt](../results/study-004/verification.json) · [Original analysis](../results/m5-evaluation-003/analysis/analysis.json) · [Freshness recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json)
 
 | Completed artifact | Preserved path |
 |---|---|
@@ -424,20 +433,23 @@ SHA-256 `6474722988d8ea6b58f0f38392448532616b3ce37619ba8b342131428e80a98a`.
 The original build receipt's pending-visual flag describes compilation time;
 the later sidecar records completion. User technical review remains pending.
 
-After the source and evidence are stable, create the local delivery package:
+This command records the inputs to the November 30 package. Reproducing that
+package requires the corresponding frozen checkout and binaries.
 
 ```bash
 python3 scripts/package_delivery.py \
   --report-build output/final-report/build-final-002 \
   --demo results/demo/rehearsal-001 \
   --evaluation results/m5-evaluation-003 \
-  --output output/final-delivery-001
+  --output output/final-delivery-NEW
 ```
 
-The destination must be new. At this documentation freeze, packaging has not
-yet been verified; inspect its generated `DELIVERY_STATUS.json` for the outcome.
-The package preserves source, raw evidence including failed attempts, the
-report/previews, hashes and provenance. It does not publish or submit anything.
+Use a new destination for each package. The November 30 package preserves the
+source, raw evidence including failed attempts, report, previews, and hashes.
+Its generated `raw-evidence.tar.gz` remains in the local delivery directory.
+Individual experiment records are tracked under `results/`. A new final
+package requires a completed evaluation under the current verifier.
+[Delivery receipt](../output/final-delivery-001/DELIVERY_STATUS.json) · [Package checksums](../output/final-delivery-001/SHA256SUMS)
 
 After the campaign, the optional `demo_capture.py` command in the
 [demo runbook](DEMO_RUNBOOK.md) creates a genuine finite terminal rehearsal

@@ -34,8 +34,12 @@ def design(directory):
     return source,plan
 
 
-def trace_record(directory, mode='full'):
+def trace_record(directory, mode='full', edit_controls=None):
     run=fixture(directory,mode)
+    if edit_controls:
+        controls=read_rows(run/'weights.csv')
+        edit_controls(controls)
+        write_csv(run/'weights.csv',controls)
     result=analyze_run(run)
     if not result['passed']:
         raise AssertionError(result['issues'])
@@ -49,6 +53,26 @@ def trace_record(directory, mode='full'):
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_tick_timing_uses_recorded_start_and_preserves_legacy_unknown(self):
+        for explicit in (True,False):
+            def update(rows):
+                for r in rows:
+                    observed=int(r['observed_mono_ns'])
+                    r['time_ns']=r['update_begin_ns']
+                    r['observation_age_ms']=str((int(r['time_ns'])-observed)/1e6)
+                    for stage in 'abc':
+                        if r['sample_age_'+stage+'_ms'] != 'NaN':
+                            r['sample_age_'+stage+'_ms'] = r['observation_age_ms']
+                    if explicit:
+                        r.update(tick_start_ns=str(observed-500),map_publish_begin_ns='',map_publish_end_ns='')
+            with self.subTest(explicit=explicit), tempfile.TemporaryDirectory() as directory:
+                run,record=trace_record(directory,'linux',update)
+                row,_,_=summarize_run(record,run,8,2)
+                self.assertEqual(row['tick_to_backend_begin_mean_us'],1001.5 if explicit else None)
+                self.assertEqual(row['observation_to_tick_mean_ms'],-.0005 if explicit else None)
+                self.assertEqual(row['controller_tick_gap_p99_ms'] is None,not explicit)
+                self.assertAlmostEqual(row['observation_to_backend_begin_mean_ms'],1.001)
+
     def test_exact_complete_matrix_required(self):
         source,plan=design('/not/read')
         require_complete(source,plan)

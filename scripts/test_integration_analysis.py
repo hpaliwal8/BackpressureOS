@@ -7,7 +7,8 @@ import tempfile
 import unittest
 
 from analyze_integration import (analyze_run, check_controls, check_kernel, corroborated_nice_exit, cpu_at,
-                                 frames_from_rows, observer_accounting, read_rows, summarize_observations)
+                                 frames_from_rows, observer_accounting, read_rows, startup_qualification_issues,
+                                 summarize_observations)
 
 MS = 1_000_000
 STAGES = ('a', 'b', 'c')
@@ -32,10 +33,14 @@ def control(epoch=1, health='healthy', mode='static', timestamp=1100*MS):
            'map_update_us':0 if mode in ('linux','nice') else 2,
            'backend_ok':1, 'controller_cpu_ns':epoch*10000}
     for index, stage in enumerate(STAGES):
+        row['queued_'+stage] = 0
+        row['held_'+stage] = int(health == 'healthy')
+        row['sample_age_'+stage+'_ms'] = 'NaN' if health == 'generation_reset' else 1
         row['weight_'+stage] = output[index]
         row['published_'+stage] = output[index] if row['backend'] == 'bpos' else ''
-        row['requested_nice_'+stage] = 0 if mode == 'nice' else ''
-        row['actual_nice_'+stage] = 0 if mode == 'nice' else ''
+        priority = ((1, 0, -1)[index] if health == 'healthy' else 0) if mode == 'nice' else ''
+        row['requested_nice_'+stage] = priority
+        row['actual_nice_'+stage] = priority
     return {key:str(value) for key,value in row.items()}
 
 
@@ -122,6 +127,55 @@ def nice_exit_fixture():
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_reported_health_requires_mode_specific_stage_evidence(self):
+        def short_samples(rows):
+            for row in rows:
+                if row['stage']=='0':
+                    row['compute_cpu_ns'] = str(99 * int(row['count']))
+        for mode in ('cost','frozen','full','nice','linux','static','equal'):
+            with self.subTest(mode=mode):
+                result = self.mutate('requests.observations.csv',short_samples,mode)
+                if mode in ('static','equal'):
+                    self.assertTrue(result['full_integration_verified'], result['issues'])
+                else:
+                    self.assert_issue(result,'controller_startup_qualification_mismatch')
+
+    def test_startup_only_commits_accepted_snapshots_and_resets_per_generation(self):
+        frames = {}
+        controls = []
+        def tick(at, count, cpu_a, health, run=1):
+            frames[run,at] = [dict(count=count,compute_cpu_ns=cpu_a if stage==0 else count*1000)
+                              for stage in range(3)]
+            if health:
+                controls.append(dict(epoch=len(controls)+1,run_id=run,source_pid=5,observed_mono_ns=at,health=health))
+        tick(10,0,0,'generation_reset')
+        tick(20,1,100,None)                    # producer frame never consumed
+        tick(30,2,200,'observation_expired')   # acquired but rejected at actuation
+        tick(40,3,200,'cold_start')            # stage A's consumed average is below 100 ns
+        tick(50,4,300,'healthy')               # first accepted A sample (exact lower limit)
+        tick(50,4,300,'healthy')
+        tick(60,20,9000,'generation_reset',run=2)
+        tick(70,21,9099,'cold_start',run=2)
+        tick(80,22,6099,'counter_reset',run=2)
+        tick(90,23,60_000_006_099,'healthy',run=2)  # exact upper limit
+        self.assertEqual(startup_qualification_issues(controls,frames,'full'),[])
+        for epoch in (3,7):
+            changed = [dict(row) for row in controls]
+            changed[epoch-1]['health']='healthy'
+            issues = startup_qualification_issues(changed,frames,'full')
+            self.assertEqual([(issue['epoch'],issue['unqualified_stages']) for issue in issues],[(epoch,[0])])
+        for epoch, health in [(1,'counter_reset'), (5,'counter_reset'), (5,'generation_reset'), (8,'healthy')]:
+            changed = [dict(row) for row in controls]
+            changed[epoch-1]['health'] = health
+            issues = startup_qualification_issues(changed,frames,'full')
+            self.assertIn((epoch,'controller_startup_reset_mismatch'),
+                          [(issue['epoch'],issue['code']) for issue in issues])
+        # A different frame may carry new source start ticks which are
+        # unavailable in the controller CSV even when visible identifiers match.
+        changed = [dict(row) for row in controls[:4]]
+        changed[-1]['health'] = 'generation_reset'
+        self.assertEqual(startup_qualification_issues(changed,frames,'full'),[])
+
     def test_observer_cpu_is_optional_and_validated(self):
         self.assertIsNone(observer_accounting('legacy benchmark log'))
         result=observer_accounting('observer_cpu_ns=1000000 observer_wall_ns=10000000 observer_samples=4')
@@ -166,9 +220,151 @@ class IntegrationTests(unittest.TestCase):
         rows[0]['weight_a']='999'
         self.assertIn('fallback_not_equal',{issue['code'] for issue in check_controls(rows,'static',(600,1000,1400))})
 
+    def test_controller_inputs_must_match_the_referenced_frame(self):
+        for field, value in [('queued_a','1'), ('held_b','0'), ('sample_age_c_ms','NaN')]:
+            with self.subTest(field=field):
+                result = self.mutate('weights.csv',lambda rows:rows[1].update({field:value}))
+                self.assert_issue(result, 'controller_snapshot_input_mismatch')
+
+    def test_controller_period_and_expiry_must_match_the_protocol(self):
+        for old, new in [('interval_ms=20','interval_ms=50'),
+                         ('observation_ttl_ms=250','observation_ttl_ms=1000'),
+                         ('observation_ttl_ms=250','')]:
+            with self.subTest(setting=old,new=new), tempfile.TemporaryDirectory() as directory:
+                path = fixture(directory)
+                log = path/'controller.log'
+                log.write_text(log.read_text().replace(old,new))
+                self.assert_issue(analyze_run(path),'controller_timing_configuration_mismatch')
+
+    def test_transition_must_belong_to_the_leader_during_its_lifetime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = fixture(directory)
+            for name in ('manifest.csv','requests.arrivals.csv'):
+                rows = read_rows(path/name)
+                rows[1]['phase'] = '0'
+                write_csv(path/name,rows)
+            receipt = path/'verification.json'
+            data = json.loads(receipt.read_text())
+            data['manifest_sha256'] = hashlib.sha256((path/'manifest.csv').read_bytes()).hexdigest()
+            receipt.write_text(json.dumps(data))
+            for stage in range(3):
+                journal = path/f'requests.stage-{stage}.csv'
+                write_csv(journal,read_rows(journal)[:1])
+            self.assertTrue(analyze_run(path)['passed'])
+            original = read_rows(journal)[0]
+            for change in [dict(id='1',observed_ns=str(2100*MS)),dict(observed_ns=str(1500*MS+1))]:
+                write_csv(journal,[{**original,**change}])
+                self.assert_issue(analyze_run(path),'stage_transition_invalid')
+
+    def test_observation_must_be_fresh_at_actuation(self):
+        def delay_update(rows, age_ns):
+            row = rows[1]
+            begin = int(row['observed_mono_ns']) + age_ns
+            row.update(update_begin_ns=str(begin), update_end_ns=str(begin + 2000))
+
+        result = self.mutate('weights.csv', lambda rows: delay_update(rows, 250 * MS), 'nice')
+        self.assertTrue(result['full_integration_verified'], result['issues'])
+        result = self.mutate('weights.csv', lambda rows: delay_update(rows, 250 * MS + 1), 'nice')
+        self.assert_issue(result, 'observation_expired_at_actuation')
+
+    def test_bpf_actuation_uses_map_start_when_recorded(self):
+        for health in ('healthy','cold_start','generation_reset','counter_reset','terminal','observation_expired'):
+            for offset in (0,1):
+                row=control(mode='full',health=health)
+                observed=int(row['observed_mono_ns'])
+                begin=observed+249*MS
+                submit=observed+250*MS+offset
+                end=submit+2000
+                row.update(tick_start_ns=str(begin-1000),update_begin_ns=str(begin),update_end_ns=str(end),
+                           map_publish_begin_ns=str(submit),map_publish_end_ns=str(end),
+                           backend_update_us=str((end-begin)/1000))
+                for at in (begin,submit):
+                    row.update(time_ns=str(at),observation_age_ms=str((at-observed)/MS))
+                    with self.subTest(health=health,offset=offset,age_clock=at):
+                        codes=[issue['code'] for issue in check_controls([row],'full')]
+                        if health=='observation_expired':
+                            expected=[] if offset and at==submit else ['incorrect_observation_fallback']
+                        else:
+                            expected=['observation_expired_at_actuation'] if offset else []
+                        self.assertEqual(codes,expected)
+        invalid_tick=row | {'tick_start_ns':str(begin+1)}
+        self.assertIn('invalid_controller_tick_start',[issue['code'] for issue in check_controls([invalid_tick],'full')])
+        legacy=control(mode='full')
+        legacy.update(update_begin_ns=str(observed+250*MS),update_end_ns=str(observed+250*MS+2000))
+        self.assertEqual(check_controls([legacy],'full'),[])
+
+    def test_trusted_snapshot_must_exist_by_decision_and_backend_entry(self):
+        for health in ('healthy','generation_reset','counter_reset','cold_start','terminal'):
+            base = control(health=health,mode='full')
+            begin = int(base['update_begin_ns'])
+            # Cover both older decision timestamps and the new BPF age clock.
+            for decision in (begin-10,begin+10):
+                submit = begin+10
+                row = {**base,'time_ns':str(decision),'tick_start_ns':str(begin-100),
+                       'map_publish_begin_ns':str(submit),'map_publish_end_ns':str(submit+1000),
+                       'map_update_us':'1'}
+                boundary = min(decision,begin)
+                for observed in (boundary,boundary+1,0):
+                    age = (decision-observed)/MS if 0<observed<=decision else float('nan')
+                    row.update(observed_mono_ns=str(observed),observation_age_ms=str(age))
+                    with self.subTest(health=health,decision=decision,observed=observed):
+                        codes = [issue['code'] for issue in check_controls([row],'full')]
+                        self.assertEqual(codes,[] if observed==boundary else ['invalid_trusted_observation'])
+                row.update(observed_mono_ns=str(boundary),observation_age_ms=str((decision-boundary)/MS))
+                for field in ('run_id','source_pid'):
+                    with self.subTest(health=health,field=field):
+                        issues = check_controls([row | {field:'0'}],'full')
+                        self.assertEqual([issue['code'] for issue in issues],['invalid_trusted_observation'])
+
     def test_mixed_kernel_tuple_rejected(self):
         result=self.mutate('kernel.csv',lambda rows:rows[0].update(updated_mono_ns=str(int(rows[0]['updated_mono_ns'])+1)))
         self.assert_issue(result,'mixed_kernel_tuple')
+
+    def test_map_write_must_be_bracketed_and_precede_consumption(self):
+        p=control()
+        begin=int(p['update_begin_ns'])
+        p.update(tick_start_ns=p['time_ns'],map_publish_begin_ns=str(begin+400),
+                 map_publish_end_ns=str(begin+900),map_update_us='.5')
+        self.assertEqual(check_controls([p],'static',(600,1000,1400)),[])
+        premature=dict(event(p),read_begin_ns=begin,read_ns=begin+100)
+        issues=check_kernel([premature],[p],{410:0},1)
+        self.assertIn('publication_read_order',[i['code'] for i in issues])
+        for changed in ({'map_publish_end_ns':''},{'map_publish_end_ns':str(begin+3000)},
+                        {'map_update_us':'.1'}):
+            issues=check_controls([p | changed],'static',(600,1000,1400))
+            self.assertIn('invalid_map_publication_interval',[i['code'] for i in issues])
+        issues=check_controls([p | {'tick_start_ns':str(begin+1)}],'static',(600,1000,1400))
+        self.assertIn('invalid_controller_tick_start',[i['code'] for i in issues])
+
+    def test_each_stage_must_consume_a_healthy_controller_epoch(self):
+        for missing in ((2,), (0, 1, 2)):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                path = fixture(directory, 'static')
+                controls = read_rows(path/'weights.csv')
+                events = [event(controls[0] if stage in missing else publication, stage)
+                          for publication in controls[1:3] for stage in range(3)]
+                events.sort(key=lambda row: int(row['read_ns']))
+                write_csv(path/'kernel.csv', events)
+                result = analyze_run(path)
+                self.assertFalse(result['full_integration_verified'])
+                self.assertEqual(result['issues'], [
+                    {'code':'valid_kernel_consumption_missing','missing_healthy_stages':list(missing)},
+                ])
+
+    def test_invalid_backend_and_map_timings_fail_integration(self):
+        cases = (
+            ('full', 'backend_update_us', 'NaN', 'backend_duration_mismatch'),
+            ('full', 'backend_update_us', 'inf', 'backend_duration_mismatch'),
+            ('full', 'map_update_us', 'NaN', 'invalid_map_update_duration'),
+            ('full', 'map_update_us', '-123', 'invalid_map_update_duration'),
+            ('full', 'map_update_us', '3', 'invalid_map_update_duration'),
+            ('linux', 'map_update_us', '1', 'invalid_map_update_duration'),
+            ('nice', 'map_update_us', '1', 'invalid_map_update_duration'),
+        )
+        for mode, field, value, issue in cases:
+            with self.subTest(mode=mode, field=field, value=value):
+                result = self.mutate('weights.csv', lambda rows: rows[1].update({field:value}), mode)
+                self.assert_issue(result, issue)
 
     def test_lost_kernel_event_rejected(self):
         self.assert_issue(self.mutate('kernel.csv',lambda rows:rows.pop()),'incomplete_kernel_diagnostics')
@@ -184,7 +380,12 @@ class IntegrationTests(unittest.TestCase):
         self.assert_issue(self.mutate('requests.observations.csv',lambda rows:rows[3].update(start_ticks='999')),'worker_identity_changed')
 
     def test_nice_readback_must_match(self):
-        self.assert_issue(self.mutate('weights.csv',lambda rows:rows[1].update(actual_nice_a='1'),'nice'),'nice_readback_mismatch')
+        self.assert_issue(self.mutate('weights.csv',lambda rows:rows[1].update(actual_nice_a='0'),'nice'),'nice_readback_mismatch')
+
+    def test_nice_request_must_match_weight_even_when_readback_agrees(self):
+        result=self.mutate('weights.csv',lambda rows:rows[1].update(requested_nice_a='0',actual_nice_a='0'),'nice')
+        self.assert_issue(result,'nice_request_weight_mismatch')
+        self.assertFalse(result['full_integration_verified'])
 
     def test_nice_exit_skip_records_absence_without_inventing_readback(self):
         publication,frames=nice_exit_fixture()
@@ -222,6 +423,17 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(proof['confirmed_observation_ns'],1120*MS)
         publication['update_end_ns']=str(1119*MS)
         self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True))
+
+    def test_nice_exit_can_be_confirmed_on_a_later_tick_without_extending_apply_time(self):
+        publication,frames=nice_exit_fixture()
+        frames[0][2][0]['count']=8
+        active={stage:{**row,'count':9} for stage,row in frames[0][2].items()}
+        frames.insert(1,(88,1110*MS,active))
+        self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True))
+        proof=corroborated_nice_exit(publication,0,frames,10,1,complete_run=True,confirmation_ns=1120*MS)
+        self.assertEqual(proof['confirmed_observation_ns'],1120*MS)
+        self.assertEqual(proof['update_end_ns'],int(publication['update_end_ns']))
+        self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True,confirmation_ns=1110*MS))
 
     def test_nice_exit_rejects_missing_or_ambiguous_completion_evidence(self):
         changes=[
@@ -264,6 +476,10 @@ class IntegrationTests(unittest.TestCase):
         self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1))
         publication['health']='cold_start'
         self.assertIsNotNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True))
+        begin = int(publication['observed_mono_ns']) + 251 * MS
+        publication.update(update_begin_ns=str(begin), update_end_ns=str(begin + 2000))
+        self.assertIsNone(corroborated_nice_exit(publication, 0, frames, 10, 1, complete_run=True,
+                                                  confirmation_ns=frames[1][1]))
 
     def test_nice_exit_is_narrowly_applied_by_complete_run_analysis(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -271,6 +487,7 @@ class IntegrationTests(unittest.TestCase):
             rows=read_rows(path/'weights.csv')
             rows[2]['actual_nice_a']=''
             rows[-1]=control(4,'terminal','nice',2200*MS)
+            rows[-1]['sample_age_a_ms']='100.5'
             write_csv(path/'weights.csv',rows)
             rows=read_rows(path/'requests.observations.csv')
             rows[6].update(count='1',compute_cpu_ns=str(MS))
@@ -289,6 +506,37 @@ class IntegrationTests(unittest.TestCase):
             receipt['commands'][0].remove('--require-controller')
             (path/'verification.json').write_text(json.dumps(receipt))
             self.assert_issue(analyze_run(path),'nice_identity_or_readback_missing')
+
+    def test_nice_exit_receipt_links_a_later_observation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = fixture(directory,'nice')
+            controls = read_rows(path/'weights.csv')
+            controls[2]['actual_nice_a'] = ''
+            controls[-1] = control(4,'terminal','nice',2200*MS)
+            controls[2]['sample_age_a_ms']='11'
+            controls[-1]['sample_age_a_ms']='101.000001'
+            write_csv(path/'weights.csv', controls)
+            rows = read_rows(path/'requests.observations.csv')
+            rows[6].update(count='1', compute_cpu_ns=str(MS), last_sample_ns=str(2090*MS))
+            rows[9:9] = [{**row,'time_ns':str(2120*MS)} for row in rows[6:9]]
+            for row in rows[-3:]:
+                row.update(time_ns=str(2200*MS), last_sample_ns=str(2200*MS))
+            # Computation ended before the observer acquired the lock, but the
+            # worker had yet to acquire it to commit the final count.
+            rows[-3]['last_sample_ns'] = str(2100*MS-1)
+            write_csv(path/'requests.observations.csv',rows)
+            completions = read_rows(path/'requests.completions.csv')
+            completions[-1]['finished_ns'] = str(2150*MS)
+            write_csv(path/'requests.completions.csv',completions)
+            self.assert_issue(analyze_run(path),'nice_identity_or_readback_missing')
+
+            log = path/'controller.log'
+            with log.open('a') as stream:
+                stream.write(f'[bpos-controller] nice_exit_confirmed epoch=3 stage=0 observed_mono_ns={2200*MS}\n')
+            result = analyze_run(path)
+            self.assertTrue(result['full_integration_verified'],result['issues'])
+            self.assertEqual(len(result['nice_lifecycle_skips']),1)
+            self.assertEqual(result['nice_lifecycle_skips'][0]['confirmed_observation_ns'],2200*MS)
 
     def test_nice_missing_readback_while_active_still_fails(self):
         result=self.mutate('weights.csv',lambda rows:rows[1].update(actual_nice_a=''),'nice')

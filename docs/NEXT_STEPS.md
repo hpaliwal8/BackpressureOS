@@ -1,4 +1,4 @@
-# Milestone status — November 30, 2026
+# Milestone status — December 4, 2026
 
 The milestone numbering and completion gates are in
 [AGENT_HANDOFF.md](AGENT_HANDOFF.md#9-milestones-derived-from-the-submitted-report).
@@ -12,13 +12,12 @@ supersedes earlier snapshots only for the checks explicitly rerun.
 | M2 — CPU allocation | Clean post-reboot repeat passed | [Three repeated trials](../results/post-reboot-backend-002/steps/verification.json): maximum settled error 0.415108 percentage points; original post-reboot freshness failure preserved |
 | M3 — comparable workload and observations | Verified on current benchmark | [Correctness-004](../results/m3/correctness-004/verification.json), all nine cases; [pilot-002](../results/m3/pilot-002/verification.json), all three regimes; terminal counter race fixed and rerun |
 | M4 — integrated comparisons | Integrated and calibrated | [Integration-002](../results/m4-integration-002/summary.json): all seven modes and two watchdog tests; [calibration-003](../results/m4-calibration-003/selected-constants.json): 48/48 runs, selected static `600,900,1500`, frozen `1,1,1.25` |
-| M5 — controlled evaluation | Execution and analysis complete | [630/630 campaign](../results/m5-evaluation-003/campaign-status.json), [all 15 comparisons](../results/m5-evaluation-003/analysis/analysis.json), and [driver receipt](../results/study-004/verification.json) passed. All primary/paired-percentage intervals include zero; benefit is not established. |
+| M5 — controlled evaluation | 630 workloads completed, 629 pass the current verifier | The freshness recheck withheld the quiet full-versus-frozen comparison. The 14 available primary and paired-percentage intervals include zero. [Freshness recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json) · [Original campaign receipt](../results/m5-evaluation-003/campaign-status.json) |
 | M6 — final deliverables | Report and terminal rehearsal verified; external gates open | [Report build](../output/final-report/build-final-002/verification.json) and [independent review](../results/study-004/report-independent-review.json): five US Letter pages/all-page review passed. [Rehearsal](../results/demo/rehearsal-001/verification.json): 1,500 requests/full integration/cleanup, 17.76 s. Real ≤5-minute Zoom recording, user review, access and submission remain. |
 
-M5's complete evidence does not establish a held-out pipeline performance
-benefit; it also does not prove equivalence or absence of an effect. The calibrated
-settings are selected from finite candidate sets; they are neither global
-optima nor proof of improvement. Frozen applies a constant 25% stage-C
+The 14 available M5 comparisons leave a held-out pipeline performance benefit
+unestablished. Calibration selected controls from finite candidate sets.
+Frozen applies a constant 25% stage-C
 cost-score bias while costs continue to adapt. Static holds the configured
 vector on qualified healthy ticks and uses equal startup/fault fallback.
 

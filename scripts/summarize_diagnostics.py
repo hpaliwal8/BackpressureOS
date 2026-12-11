@@ -15,6 +15,8 @@ from pathlib import Path
 import statistics
 import sys
 
+from analyze_integration import controller_tick_gaps, controller_tick_ns, stage_event_matches
+
 MODES = ('linux','equal','static','cost','frozen','full','nice')
 REGIMES = ('quiet','contended','queue_building')
 EXPECTED_RUNS = 630
@@ -62,12 +64,12 @@ def require_complete(source,plan):
             raise ValueError('analysis records differ from planned order or contain unusable runs')
 
 
-def timing_summary(values):
+def timing_summary(values, *, signed=False):
     """Within-run descriptive timing only; never a confidence interval."""
     if not values:
         return {'n':0,'mean':None,'p99':None,'max':None}
-    if any(not math.isfinite(value) or value<0 for value in values):
-        raise ValueError('timing values must be finite and nonnegative')
+    if any(not math.isfinite(value) or (value<0 and not signed) for value in values):
+        raise ValueError('invalid timing value')
     values=sorted(values);position=(len(values)-1)*.99
     low=int(position);high=min(low+1,len(values)-1)
     return {'n':len(values),'mean':statistics.mean(values),
@@ -117,8 +119,10 @@ def summarize_run(record,run,capacity,phase_count):
     if saved.get('passed') is not True:
         raise ValueError('saved integration receipt is not passing')
     integration=record['integration'];observer=integration['observer']
+    # A newer validator may qualify the same immutable inputs with extra checks.
+    # Compare the actual accounting used here across the two receipts.
     for field in ('observer','controller_accounting','observer_accounting',
-                  'backend_update_us','controller_tick_gap_ms','analysis_revision','nice_lifecycle_skips'):
+                  'backend_update_us','controller_tick_gap_ms','nice_lifecycle_skips'):
         if saved.get(field)!=integration.get(field):
             raise ValueError(f'{record["id"]}: saved {field} differs from final campaign analysis')
     if saved['completion']['secondary']!=record['secondary']:
@@ -126,7 +130,7 @@ def summarize_run(record,run,capacity,phase_count):
     for name,value in saved['input_sha256'].items():
         if expected.get(name)!=value:
             raise ValueError('saved integration inputs differ from final analysis hashes')
-    needed={'requests.observations.csv','weights.csv','requests.arrivals.csv',
+    needed={'requests.observations.csv','weights.csv','requests.arrivals.csv','requests.completions.csv',
             *[f'requests.stage-{stage}.csv' for stage in range(3)]}
     if not needed<=expected.keys():
         raise ValueError('raw diagnostic input hashes are incomplete')
@@ -156,21 +160,25 @@ def summarize_run(record,run,capacity,phase_count):
     for prefix,summary in [('observation_acquisition',observer['observation_duration_us']),
                            ('backend_update_all_ticks',integration['backend_update_us'])]:
         for field in ('mean','p99'):row[f'{prefix}_{field}_us']=summary[field]
-    row['controller_tick_gap_p99_ms']=integration['controller_tick_gap_ms']['p99']
     controls=read_rows(run/'weights.csv')
-    healthy=[control for control in controls if control['health']=='healthy' and int(control['backend_ok'])==1]
+    row['controller_tick_gap_p99_ms']=timing_summary([v/1e6 for v in controller_tick_gaps(controls)])['p99']
+    healthy=[dict(control,tick_start_ns=controller_tick_ns(control)) for control in controls
+             if control['health']=='healthy' and int(control['backend_ok'])==1]
     row['healthy_control_ticks']=len(healthy)
     for name,start_field,end_field,scale in (
-        ('observation_to_tick','observed_mono_ns','time_ns',1e6),
+        ('observation_to_tick','observed_mono_ns','tick_start_ns',1e6),
         ('observation_to_backend_begin','observed_mono_ns','update_begin_ns',1e6),
         ('observation_to_backend_end','observed_mono_ns','update_end_ns',1e6),
-        ('tick_to_backend_begin','time_ns','update_begin_ns',1000)):
-        timing=timing_summary([(int(control[end_field])-int(control[start_field]))/scale for control in healthy])
+        ('tick_to_backend_begin','tick_start_ns','update_begin_ns',1000)):
+        available = all(c[start_field] is not None and c[end_field] is not None for c in healthy)
+        values = [(int(c[end_field])-int(c[start_field]))/scale for c in healthy] if available else []
+        timing=timing_summary(values, signed=name=='observation_to_tick')
         for field in ('mean','p99'):row[f'{name}_{field}_{"ms" if scale==1e6 else "us"}']=timing[field]
 
+    finished={int(r['id']):int(r['finished_ns']) for r in read_rows(run/'requests.completions.csv')}
     arrivals=read_rows(run/'requests.arrivals.csv');offered={}
     for arrival in arrivals:
-        offered.setdefault(int(arrival['phase']),(int(arrival['id']),int(arrival['intended_ns'])))
+        offered.setdefault(int(arrival['phase']),arrival)
     if list(offered)!=list(range(phase_count)):
         raise ValueError('unexpected offered cohort sequence')
     lags=[]
@@ -202,9 +210,10 @@ def summarize_run(record,run,capacity,phase_count):
             raise ValueError('incomplete stage cohort sequence')
         stage_lags=[]
         for event in events:
-            phase=int(event['phase']);identifier,intended=offered[phase];observed=int(event['observed_ns'])
-            if int(event['stage'])!=stage or int(event['id'])!=identifier or observed<intended:
+            phase=int(event['phase']);leader=offered[phase];observed=int(event['observed_ns'])
+            if not stage_event_matches(event,stage,leader,finished):
                 raise ValueError('stage cohort observation differs from offered trace')
+            identifier,intended=int(leader['id']),int(leader['intended_ns'])
             lag=(observed-intended)/1e6
             lags.append({**{key:record[key] for key in IDENTITY},'stage':stage,'phase':phase,
                          'request_id':identifier,'offered_ns':intended,'observed_ns':observed,'lag_ms':lag})

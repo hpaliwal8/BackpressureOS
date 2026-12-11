@@ -1,0 +1,2043 @@
+diff --git a/README.md b/README.md
+index 31961a47..230d197a 100644
+--- a/README.md
++++ b/README.md
+@@ -4,7 +4,7 @@
+ 
+ A research prototype studying adaptive CPU allocation in a lossless, three-stage pipeline with moving processing costs. A Rust benchmark and controller use a C/eBPF `sched_ext` scheduler loaded through Rust `libbpf-rs`.
+ 
+-**Status, November 30: M0–M5 execution and analysis complete on the recorded ARM64 VM.** Fresh evaluation-003 completed all 630 planned runs; all 15 paired comparisons are available. Every primary and paired-percentage 95% interval includes zero: this study does not establish an adaptive-policy benefit, and it does not prove equivalence or absence of an effect. The [five-page report](output/final-report/build-final-002/main.pdf) passed compilation, page checks, and agent visual/content review. The real terminal rehearsal passed, while Zoom, instructor access, and user review remain M6 gates. See [results](results/m5-evaluation-003/analysis/analysis.json), [reproduction instructions](docs/REPRODUCE.md), and [the validation record](docs/VALIDATION.md#november-30-m5-complete-fresh-evaluation-and-analysis).
++Evaluation-003 ran all 630 planned workloads on the recorded ARM64 VM. The December 4 freshness recheck accepted 629 runs and withheld the quiet full-versus-frozen comparison. The other 14 estimates match the November 30 analysis, and each unadjusted 95% interval includes zero. The available evidence leaves the adaptive-policy benefit unestablished. [Recheck](results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json) · [November 30 analysis](results/m5-evaluation-003/analysis/analysis.json) · [Reproduction instructions](docs/REPRODUCE.md)
+ 
+ ## Verified evidence and remaining work
+ 
+@@ -15,13 +15,13 @@ A research prototype studying adaptive CPU allocation in a lossless, three-stage
+ | M2 | [Post-reboot clean allocation repeat](results/post-reboot-backend-002/steps/verification.json), [plot](results/post-reboot-backend-002/steps/cpu-share.png), [reanalysis](results/post-reboot-backend-002/steps/reanalysis.json) | All three trials passed unchanged gates; worst settled share error 0.415108 percentage points. The earlier post-reboot failure remains preserved. |
+ | M3 | [Correctness suite](results/m3/correctness-004/verification.json), [regime pilot](results/m3/pilot-002/report.md) | Replay identity, clipped finite-trace analysis, observation freshness, restart/fault handling, monotonic counters, and measured contention. |
+ | M4 | [Integration summary](results/m4-integration-002/summary.json), [calibration selection](results/m4-calibration-003/selected-constants.md) | Seven normal configurations and two controller-fault cases passed. All 48 calibration runs passed before selection. |
+-| M5 | [Complete campaign](results/m5-evaluation-003/campaign-status.json), [analysis](results/m5-evaluation-003/analysis/analysis.json), [driver receipt](results/study-004/verification.json) | 630/630 usable runs; all 15 comparisons complete, with 30 paired blocks each. All primary and paired-percentage intervals include zero. |
++| M5 | [Campaign receipt](results/m5-evaluation-003/campaign-status.json), [freshness recheck](results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json) | 630 workloads completed. The current verifier accepts 629 runs and reports 14 of 15 comparisons. |
+ | M6 | [Report build](output/final-report/build-final-002/verification.json), [independent review](results/study-004/report-independent-review.json), [live rehearsal](results/demo/rehearsal-001/verification.json), [runbook](docs/DEMO_RUNBOOK.md) | Five US Letter pages and all-page agent review passed; rehearsal completed 1,500 requests/full integration/cleanup in 17.76 s. Actual Zoom, user review, access, and submission remain pending. |
+ 
+-The planned local delivery directory is `output/final-delivery-001`; packaging
+-has not yet been verified at this documentation freeze. Its generated
+-`DELIVERY_STATUS.json` is authoritative once present. Local packaging does not
+-publish the repository or satisfy the external M6 gates.
++The November 30 local delivery package preserves the original analysis and
++reviewed report. Its generated `raw-evidence.tar.gz` is a local artifact with
++a recorded SHA-256. Individual evidence files are under `results/`.
++[Delivery receipt](output/final-delivery-001/DELIVERY_STATUS.json) · [Package checksums](output/final-delivery-001/SHA256SUMS)
+ 
+ Calibration selected static weights **600,900,1500** and frozen cost multipliers **1,1,1.25** from the prespecified candidate sets. The latter multiplies stage C's measured-cost score by 1.25; it does not promise a CPU share. Selection used calibration data only and does not establish held-out benefit or global optimality. Earlier failures remain evidence: calibration-002 exposed a terminal counter race, fixed by reading final OS counters under the authoritative state lock. Fault runs and failed attempts are engineering validation, not performance samples.
+ 
+diff --git a/crates/bpos-benchmark/src/main.rs b/crates/bpos-benchmark/src/main.rs
+index 7c4556a0..7b2cb504 100644
+--- a/crates/bpos-benchmark/src/main.rs
++++ b/crates/bpos-benchmark/src/main.rs
+@@ -154,9 +154,10 @@ fn parse_manifest(text: &str) -> io::Result<Vec<Request>> {
+         text
+     };
+     let mut lines = text.lines();
+-    if !lines.next().is_some_and(|line| {
+-        line.split(',').map(manifest_field).eq(MANIFEST_FIELDS)
+-    }) {
++    if !lines
++        .next()
++        .is_some_and(|line| line.split(',').map(manifest_field).eq(MANIFEST_FIELDS))
++    {
+         return Err(invalid("manifest header/schema mismatch"));
+     }
+     let mut out: Vec<Request> = Vec::new();
+@@ -174,7 +175,9 @@ fn parse_manifest(text: &str) -> io::Result<Vec<Request>> {
+             .collect::<Result<_, _>>()?;
+         if v.len() != MANIFEST_FIELDS.len()
+             || v[0] != out.len() as u64
+-            || v[3..].iter().any(|&n| !(1..=MAX_STAGE_ITERATIONS).contains(&n))
++            || v[3..]
++                .iter()
++                .any(|&n| !(1..=MAX_STAGE_ITERATIONS).contains(&n))
+         {
+             return Err(invalid("invalid manifest row"));
+         }
+@@ -733,4 +736,21 @@ mod tests {
+             assert!(parse_manifest(&format!("{header}{body}")).is_err());
+         }
+     }
++
++    #[test]
++    fn manifest_accepts_only_bounded_iterations_and_contiguous_phases() {
++        let header = MANIFEST_FIELDS.join(",");
++        assert!(parse_manifest(&format!(
++            "{header}\r\n0,0,0,2,3,\"500000000\"\r\n1,1,1,500000000,2,3\r\n"
++        ))
++        .is_ok());
++        for body in [
++            "0,0,0,2,3,500000001\n",
++            "0,2,0,2,3,4\n",
++            "0,0,0,2,3,4\n1,2,1,2,3,4\n",
++            "0,0,0,+2,3,4\n",
++        ] {
++            assert!(parse_manifest(&format!("{header}\n{body}")).is_err());
++        }
++    }
+ }
+diff --git a/crates/bpos-controller/src/main.rs b/crates/bpos-controller/src/main.rs
+index 999e4708..88df94f0 100644
+--- a/crates/bpos-controller/src/main.rs
++++ b/crates/bpos-controller/src/main.rs
+@@ -201,7 +201,11 @@ fn write_nice(tid: u32, value: i32) -> io::Result<()> {
+     Ok(())
+ }
+ fn source_identity(snapshot: &Snapshot) -> (u64, u32, u64) {
+-    (snapshot.run_id, snapshot.source_pid, snapshot.source_start_ticks)
++    (
++        snapshot.run_id,
++        snapshot.source_pid,
++        snapshot.source_start_ticks,
++    )
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -324,7 +328,9 @@ impl Backend {
+             let Some(exit) = *pending else { continue };
+             if let Some(snapshot) = current {
+                 if source_identity(snapshot) != exit.source {
+-                    return Err(io::Error::other("source changed while confirming a nice worker exit"));
++                    return Err(io::Error::other(
++                        "source changed while confirming a nice worker exit",
++                    ));
+                 }
+                 if snapshot.healthy
+                     && snapshot.observed_mono_ns > exit.observed_ns
+@@ -402,7 +408,8 @@ impl Backend {
+                     result.nice_requested[i] = Some(requested[i]);
+                     if let Some(worker) = worker {
+                         result.nice_actual[i] = worker.set_nice(requested[i])?;
+-                        if let Some(snapshot) = trusted.filter(|_| result.nice_actual[i].is_none()) {
++                        if let Some(snapshot) = trusted.filter(|_| result.nice_actual[i].is_none())
++                        {
+                             // Wait for the observer on later ticks while
+                             // continuing to refresh priorities for survivors.
+                             self.pending_nice_exits[i].get_or_insert(PendingNiceExit {
+@@ -677,7 +684,8 @@ fn run() -> io::Result<()> {
+                 next_tracking = None;
+             }
+         }
+-        let applied = exit_status.and_then(|()| backend.apply(weights, epoch, update_begin, trusted));
++        let applied =
++            exit_status.and_then(|()| backend.apply(weights, epoch, update_begin, trusted));
+         let update_end = mono_ns();
+         if let Some(candidate) = next_tracking {
+             tracking = candidate;
+@@ -836,6 +844,7 @@ mod tests {
+     #[test]
+     fn nice_conversion_is_discrete_and_relative() {
+         assert_eq!(weights_to_nice([1000; 3]), [0; 3]);
++        assert_eq!(weights_to_nice([800, 1000, 1200]), [1, 0, -1]);
+         let nice = weights_to_nice([1500, 750, 750]);
+         assert!(nice[0] < nice[1]);
+         assert_eq!(nice[1], nice[2]);
+@@ -856,6 +865,66 @@ mod tests {
+             last = next;
+         }
+     }
++    #[test]
++    fn pending_nice_exit_allows_fallback_ticks_before_confirmation() {
++        let mut snapshot = healthy();
++        snapshot.worker_tids[0] = u32::MAX;
++        snapshot.worker_start_ticks[0] = 42;
++        snapshot.worker_state = [2, WORKER_FINISHED, WORKER_FINISHED];
++        let applied_at = snapshot.observed_mono_ns;
++        let mut backend = Backend::new(BackendKind::Nice).unwrap();
++        let applied = backend
++            .apply([800, 1000, 1200], 1, applied_at, Some(&snapshot))
++            .unwrap();
++        assert_eq!(applied.nice_actual[0], None);
++        assert!(backend.has_pending_nice_exits());
++
++        let after_ttl = applied_at + 250_000_001;
++        assert_eq!(
++            snapshot_health(&snapshot, after_ttl, 250_000_000),
++            "observation_expired"
++        );
++        backend
++            .observe_nice_exits(Some(&snapshot), after_ttl)
++            .unwrap();
++        let fallback = backend.apply([1000; STAGES], 2, after_ttl, None).unwrap();
++        assert_eq!(fallback.nice_requested, [Some(0); STAGES]);
++        assert!(backend.has_pending_nice_exits());
++
++        snapshot.worker_state[0] = WORKER_FINISHED;
++        snapshot.observed_mono_ns = after_ttl + 1;
++        snapshot.worker_start_ticks[0] += 1;
++        backend
++            .observe_nice_exits(Some(&snapshot), snapshot.observed_mono_ns)
++            .unwrap();
++        assert!(backend.has_pending_nice_exits());
++        snapshot.worker_start_ticks[0] -= 1;
++        backend
++            .observe_nice_exits(Some(&snapshot), snapshot.observed_mono_ns + 1)
++            .unwrap();
++        assert!(!backend.has_pending_nice_exits());
++        backend.finish(3).unwrap();
++    }
++
++    #[test]
++    fn unconfirmed_nice_exit_fails_at_deadline_and_prevents_successful_finish() {
++        let mut snapshot = healthy();
++        snapshot.worker_tids[0] = u32::MAX;
++        snapshot.worker_start_ticks[0] = 42;
++        snapshot.worker_state = [2, WORKER_FINISHED, WORKER_FINISHED];
++        let applied_at = snapshot.observed_mono_ns;
++        let mut backend = Backend::new(BackendKind::Nice).unwrap();
++        backend
++            .apply([1000; STAGES], 1, applied_at, Some(&snapshot))
++            .unwrap();
++        let deadline = applied_at + NICE_EXIT_GRACE_NS;
++        backend.observe_nice_exits(None, deadline - 1).unwrap();
++        assert!(backend
++            .observe_nice_exits(Some(&snapshot), deadline)
++            .is_err());
++        assert!(backend.finish(2).is_err());
++    }
++
+     #[test]
+     fn restart_requires_new_samples_and_resets_static_output() {
+         let mut c = cfg();
+diff --git a/docs/AGENT_HANDOFF.md b/docs/AGENT_HANDOFF.md
+index e23d7fa5..e21912cf 100644
+--- a/docs/AGENT_HANDOFF.md
++++ b/docs/AGENT_HANDOFF.md
+@@ -2,6 +2,12 @@
+ 
+ Prepared November 30, 2026 for Hitansh Paliwal's Ubuntu VS Code Remote SSH agent.
+ 
++The December 4 freshness recheck accepted 629 of the 630 evaluation-003 runs.
++It withheld the quiet full-versus-frozen comparison after epoch 899 of
++`b25-quiet-frozen` used a 312.204 ms-old observation against a 250 ms limit.
++The other 14 estimates matched the November 30 analysis.
++[Freshness recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json)
++
+ **Continuation status:** M0–M2 were subsequently completed in this checkout on
+ November 30. See [the appended validation record](VALIDATION.md#november-30-m0m2-continuation)
+ and [the publication protocol](WEIGHT_PUBLICATION.md). The original baseline
+@@ -16,7 +22,7 @@ and [calibration-003](../results/m4-calibration-003/selected-constants.json):
+ static weights are 600/900/1500 and frozen multipliers are 1/1/1.25. Earlier
+ failed attempts remain preserved.
+ 
+-**Latest completion status:** fresh evaluation-003 completed all **630/630**
++**November 30 completion status:** fresh evaluation-003 completed all **630/630**
+ planned runs, and [analysis](../results/m5-evaluation-003/analysis/analysis.json)
+ reports 630 usable runs, no issues/failures, and all 15 paired comparisons.
+ The [driver receipt](../results/study-004/verification.json) passed at 21:28:25 UTC.
+diff --git a/docs/DEMO_RUNBOOK.md b/docs/DEMO_RUNBOOK.md
+index 499e8345..2e9b34d6 100644
+--- a/docs/DEMO_RUNBOOK.md
++++ b/docs/DEMO_RUNBOOK.md
+@@ -5,22 +5,21 @@ Target: a real Zoom recording of about **4 minutes 30 seconds**, never more than
+ recording. The actual [terminal rehearsal](../results/demo/rehearsal-001/verification.json)
+ passed 1,500 requests, full integration and cleanup in 17.76 seconds. Its
+ [recording.cast](../results/demo/rehearsal-001/recording.cast) is not Zoom.
+-M0–M5 execution and analysis are complete; fresh evaluation-003 used all 630
+-new workloads and no old observations. All 15 primary and paired-percentage
+-intervals include zero, so benefit is not established; this does not prove
+-equivalence or no effect. The [five-page report](../output/final-report/build-final-002/main.pdf)
+-passed its build gate and agent visual/content review. A real accessible Zoom
+-URL, verified instructor access, and user technical review remain pending.
+-The planned local package `output/final-delivery-001` is not yet verified at
+-this documentation freeze; read its generated `DELIVERY_STATUS.json` when
+-present. The package cannot satisfy the Zoom or access requirements.
++Evaluation-003 completed 630 workloads. The December 4 freshness recheck
++accepted 629 and withheld the quiet full-versus-frozen comparison. Each of the
++14 available comparisons has an unadjusted interval that includes zero.
++[Freshness recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json)
++
++The five-page November 30 report passed its build gate and agent visual and
++content review. A real accessible Zoom URL, verified instructor access, and
++user technical review remain pending.
++[November 30 report](../output/final-report/build-final-002/main.pdf) · [Local package receipt](../output/final-delivery-001/DELIVERY_STATUS.json)
+ 
+ The demo shows a finite workload running under the actual `bpos` scheduler,
+ then its request, control, and cleanup evidence. Explain M0–M2 as verified
+ mechanism results, M3 as replay/observation validation, and M4 as integrated
+-actuation and completed calibration. Present the complete M5 analysis with its
+-uncertainty and VM limitations after report review. A successful demo alone
+-does not establish performance benefit.
++actuation and completed calibration. Present the available M5 estimates, their
++uncertainty, and the observation that caused one comparison to be withheld.
+ 
+ ## Rehearsal preparation
+ 
+@@ -79,9 +78,9 @@ outer output directory:
+ 
+ Authenticate in the same terminal with `sudo -v` before capture. The wrapper
+ invokes the finite runner with `sudo -n` in that terminal session, so an expired
+-credential appears as a startup error in `runner.log`. It pins display activity to CPU 4
+-when available, and gives the child CPUs 0/1 before its preflight. Roughly every
+-half second, it shows actual UTC/elapsed time,
++credential appears as a startup error in `runner.log`. It pins display activity
++to CPU 4 when available and gives the child CPUs 0/1 before its preflight.
++Roughly every half second, it shows actual UTC/elapsed time,
+ scheduler state, the latest saved controls and health, and three saved worker
+ observations. Missing data is shown as waiting. The display distinguishes
+ queue/held counts, application state, OS state, TID, runtime policy, actual CPU,
+@@ -112,7 +111,7 @@ not as a currently running scheduler or a Zoom submission.
+ | 1:05–1:25 | Show the manifest header, fixed operations, SHA-256 metadata, source revision, and initially disabled scheduler. State CPU 1 workers / CPU 0 control. |
+ | 1:25–2:25 | Launch the finite `full` condition in Terminal A. While it runs, show live `enabled` and `ops=bpos`, real worker registration lines, observations, and controller output in Terminal B. |
+ | 2:25–3:20 | Read the finite receipt: all requests completed, manifest identity retained, controller terminal state, exit codes, no forced kills, disabled scheduler, no remaining owned pins. Inspect primary area and secondary latency only as this run's diagnostics. |
+-| 3:20–4:05 | Show the [post-reboot allocation plot](../results/post-reboot-backend-002/steps/cpu-share.png), its three-trial receipt, and the reviewed [M5 effect figure](../results/m5-evaluation-003/report-figures/paired-percentage-effects.pdf). All 15 unadjusted intervals include zero; say the study does not establish benefit, not that it proves equivalence or no effect. |
++| 3:20–4:05 | Show the three-trial CPU allocation result and the freshness recheck. All 14 available M5 intervals include zero. Explain that the quiet full-versus-frozen comparison is withheld and the available results leave a benefit unestablished. [Allocation plot](../results/post-reboot-backend-002/steps/cpu-share.png) · [Freshness recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json) |
+ | 4:05–4:30 | Explain VM and instrumentation limits, identify reproducibility artifacts, inherited `scx_simple` foundation, and AI assistance. End before five minutes. |
+ 
+ Terminal A, using a new output name for the recording:
+diff --git a/docs/NEXT_STEPS.md b/docs/NEXT_STEPS.md
+index cf619fb3..9b115391 100644
+--- a/docs/NEXT_STEPS.md
++++ b/docs/NEXT_STEPS.md
+@@ -1,4 +1,4 @@
+-# Milestone status — November 30, 2026
++# Milestone status — December 4, 2026
+ 
+ The milestone numbering and completion gates are in
+ [AGENT_HANDOFF.md](AGENT_HANDOFF.md#9-milestones-derived-from-the-submitted-report).
+@@ -12,13 +12,12 @@ supersedes earlier snapshots only for the checks explicitly rerun.
+ | M2 — CPU allocation | Clean post-reboot repeat passed | [Three repeated trials](../results/post-reboot-backend-002/steps/verification.json): maximum settled error 0.415108 percentage points; original post-reboot freshness failure preserved |
+ | M3 — comparable workload and observations | Verified on current benchmark | [Correctness-004](../results/m3/correctness-004/verification.json), all nine cases; [pilot-002](../results/m3/pilot-002/verification.json), all three regimes; terminal counter race fixed and rerun |
+ | M4 — integrated comparisons | Integrated and calibrated | [Integration-002](../results/m4-integration-002/summary.json): all seven modes and two watchdog tests; [calibration-003](../results/m4-calibration-003/selected-constants.json): 48/48 runs, selected static `600,900,1500`, frozen `1,1,1.25` |
+-| M5 — controlled evaluation | Execution and analysis complete | [630/630 campaign](../results/m5-evaluation-003/campaign-status.json), [all 15 comparisons](../results/m5-evaluation-003/analysis/analysis.json), and [driver receipt](../results/study-004/verification.json) passed. All primary/paired-percentage intervals include zero; benefit is not established. |
++| M5 — controlled evaluation | 630 workloads completed, 629 pass the current verifier | The freshness recheck withheld the quiet full-versus-frozen comparison. The 14 available primary and paired-percentage intervals include zero. [Freshness recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json) · [Original campaign receipt](../results/m5-evaluation-003/campaign-status.json) |
+ | M6 — final deliverables | Report and terminal rehearsal verified; external gates open | [Report build](../output/final-report/build-final-002/verification.json) and [independent review](../results/study-004/report-independent-review.json): five US Letter pages/all-page review passed. [Rehearsal](../results/demo/rehearsal-001/verification.json): 1,500 requests/full integration/cleanup, 17.76 s. Real ≤5-minute Zoom recording, user review, access and submission remain. |
+ 
+-M5's complete evidence does not establish a held-out pipeline performance
+-benefit; it also does not prove equivalence or absence of an effect. The calibrated
+-settings are selected from finite candidate sets; they are neither global
+-optima nor proof of improvement. Frozen applies a constant 25% stage-C
++The 14 available M5 comparisons leave a held-out pipeline performance benefit
++unestablished. Calibration selected controls from finite candidate sets.
++Frozen applies a constant 25% stage-C
+ cost-score bias while costs continue to adapt. Static holds the configured
+ vector on qualified healthy ticks and uses equal startup/fault fallback.
+ 
+diff --git a/docs/REPRODUCE.md b/docs/REPRODUCE.md
+index 879458aa..beb187fd 100644
+--- a/docs/REPRODUCE.md
++++ b/docs/REPRODUCE.md
+@@ -81,6 +81,13 @@ The review fixes change the benchmark, controller, and runner sources. Use a
+ fresh plan for runs with those changes. Archived trials retain the source and
+ binary hashes under which they were run.
+ 
++The December 4 verifier checks observation age at the start of the backend
++update. It accepts 629 archived evaluation-003 runs and withholds the quiet
++full-versus-frozen comparison. The other 14 estimates match the November 30
++analysis. The variance pilot still selects 30 blocks with recomputed metrics
++from checkpointed raw traces.
++[Evaluation recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json) · [Pilot recheck](../results/review-fixes-20261204-jMot0g/repetition-plan.json)
++
+ ## Build and smoke, after the campaign finishes
+ 
+ Install the Linux build prerequisites described in the historical
+@@ -329,9 +336,12 @@ is not Zoom. See the
+ 
+ `prepare_campaign.py --role calibration|pilot|evaluation` generates new frozen
+ plans; `run_campaign.py --plan PATH` serializes their finite runners. Review a
+-new plan before executing it. The driver checks plan, source, binary, manifest,
+-and prior receipt identity, skips only verified existing successes, and stops
+-at a failure. Do not edit a frozen plan or replace a failed run to continue it.
++new plan before executing it. On resume, the driver checks each checkpointed
++run's receipts and raw hashes in frozen plan order. Missing or changed evidence
++stops the campaign, and newly verified successes append to the existing
++checkpoint. Campaign analysis checks both saved receipts against each run's
++checkpoint and verifies the raw input hashes before accepting recomputed
++metrics. Do not edit a frozen plan or replace a failed run to continue it.
+ An explicit analysis-only amendment is a separate provenance record, not a
+ silent overwrite or an exception that permits outcome-dependent exclusions.
+ Preserved calibration-001 preflight failure and calibration-002 terminal-counter
+@@ -339,12 +349,11 @@ race are engineering history; calibration-003 is the current successful sample.
+ 
+ ## Campaign analysis, figures, and report
+ 
+-Fresh evaluation-003 and analysis are complete. The
+-[driver receipt](../results/study-004/verification.json) passed at 21:28:25 UTC;
+-[analysis.json](../results/m5-evaluation-003/analysis/analysis.json) records
+-630/630 usable runs, no issues/failures, and all 15 contrasts. Every primary and
+-paired-percentage interval includes zero. Do not use evaluation-001/002 as the
+-final performance sample or combine their surviving prefix with evaluation-003.
++The November 30 analysis recorded 630 usable runs and 15 contrasts at the time
++of execution. The December 4 recheck accepts 629 and reports 14 contrasts.
++Every available primary and paired-percentage interval includes zero. Use
++evaluation-003 for the available held-out estimates and retain evaluation-001/002
++as interrupted trials. [Original driver receipt](../results/study-004/verification.json) · [Original analysis](../results/m5-evaluation-003/analysis/analysis.json) · [Freshness recheck](../results/review-fixes-20261204-jMot0g/archived-evaluation-recheck.json)
+ 
+ | Completed artifact | Preserved path |
+ |---|---|
+@@ -424,20 +433,23 @@ SHA-256 `6474722988d8ea6b58f0f38392448532616b3ce37619ba8b342131428e80a98a`.
+ The original build receipt's pending-visual flag describes compilation time;
+ the later sidecar records completion. User technical review remains pending.
+ 
+-After the source and evidence are stable, create the local delivery package:
++This command records the inputs to the November 30 package. Reproducing that
++package requires the corresponding frozen checkout and binaries.
+ 
+ ```bash
+ python3 scripts/package_delivery.py \
+   --report-build output/final-report/build-final-002 \
+   --demo results/demo/rehearsal-001 \
+   --evaluation results/m5-evaluation-003 \
+-  --output output/final-delivery-001
++  --output output/final-delivery-NEW
+ ```
+ 
+-The destination must be new. At this documentation freeze, packaging has not
+-yet been verified; inspect its generated `DELIVERY_STATUS.json` for the outcome.
+-The package preserves source, raw evidence including failed attempts, the
+-report/previews, hashes and provenance. It does not publish or submit anything.
++Use a new destination for each package. The November 30 package preserves the
++source, raw evidence including failed attempts, report, previews, and hashes.
++Its generated `raw-evidence.tar.gz` remains in the local delivery directory.
++Individual experiment records are tracked under `results/`. A new final
++package requires a completed evaluation under the current verifier.
++[Delivery receipt](../output/final-delivery-001/DELIVERY_STATUS.json) · [Package checksums](../output/final-delivery-001/SHA256SUMS)
+ 
+ After the campaign, the optional `demo_capture.py` command in the
+ [demo runbook](DEMO_RUNBOOK.md) creates a genuine finite terminal rehearsal
+diff --git a/scripts/analyze_campaign.py b/scripts/analyze_campaign.py
+index d045739e..1aded73a 100644
+--- a/scripts/analyze_campaign.py
++++ b/scripts/analyze_campaign.py
+@@ -17,6 +17,7 @@ import re
+ import statistics
+ 
+ from analyze_integration import analyze_run
++from run_campaign import launch_prefix_length, ordered_checkpoint_records
+ 
+ COMPARISONS = (
+     ('H1', 'cost', 'static'),
+@@ -203,7 +204,7 @@ def run_provenance(spec, path, plan, integration_inputs):
+     return issues,details,hashes
+ 
+ 
+-def campaign_checkpoints(plan_path, plan_sha256, identifiers):
++def campaign_checkpoints(plan_path, plan_sha256, run_ids):
+     try:
+         status = json.loads((plan_path.parent/'campaign-status.json').read_text())
+     except (OSError, ValueError):
+@@ -216,15 +217,19 @@ def campaign_checkpoints(plan_path, plan_sha256, identifiers):
+         issues.append({'code':'campaign_plan_hash_mismatch'})
+     if status.get('complete') is not True:
+         issues.append({'code':'campaign_execution_incomplete'})
+-    records = status.get('records')
+-    if not isinstance(records, list) or any(
+-        not isinstance(row, dict) or not isinstance(row.get('id'), str) for row in records
+-    ):
+-        return {}, issues + [{'code':'campaign_status_records_invalid'}]
+-    checkpoints = {row['id']: row for row in records}
+-    if len(checkpoints) != len(records) or checkpoints.keys() - identifiers:
+-        return {}, issues + [{'code':'campaign_status_records_invalid'}]
+-    return checkpoints, issues
++    if status.get('failed_run') is not None:
++        issues.append({'code':'campaign_run_failed','id':status['failed_run']})
++    try:
++        launch_prefix_length(plan_path.parent/'execution.jsonl', run_ids)
++    except (OSError, ValueError) as error:
++        issues.append({'code':'campaign_launch_journal_invalid','detail':str(error)})
++    try:
++        records = ordered_checkpoint_records(status, run_ids)
++    except ValueError as error:
++        return {}, issues + [{'code':'campaign_status_records_invalid','detail':str(error)}]
++    if status.get('complete') is not (len(records) == len(run_ids)):
++        issues.append({'code':'campaign_status_completion_mismatch'})
++    return {record['id']: record for record in records}, issues
+ 
+ 
+ def frozen_design_issues(plan_path, plan, plan_sha256):
+@@ -381,7 +386,9 @@ def collect_run(spec, directory, plan, checkpoint):
+         receipt = json.loads(receipt_bytes)
+         saved = json.loads(integration_bytes)
+         saved_inputs = saved.get('input_sha256') if isinstance(saved, dict) else None
+-        if (not isinstance(saved_inputs, dict) or not saved_inputs or saved.get('passed') is not True):
++        if (not isinstance(saved_inputs, dict) or not saved_inputs or saved.get('passed') is not True
++                or not all(valid_sha(value) for value in saved_inputs.values())
++                or saved_inputs.get('verification.json') != checkpoint['receipt_sha256']):
+             record['issues'].append({'code':'checkpoint_integration_invalid'})
+             return record
+         integration = analyze_run(path)
+@@ -394,6 +401,7 @@ def collect_run(spec, directory, plan, checkpoint):
+         record['provenance'] = provenance
+         record['input_sha256'] = current_inputs.copy()
+         record['input_sha256'].update(provenance_hashes)
++        record['input_sha256']['integration.json'] = checkpoint['integration_sha256']
+         if changed:
+             record['issues'].append({'code':'checkpoint_input_hash_mismatch','files':changed})
+             return record
+@@ -489,7 +497,7 @@ def analyze_campaign(plan_path, seed=20261130, resamples=20000):
+     if any(Path(identifier).name!=identifier or identifier in ('.','..') for identifier in identifiers):
+         raise ValueError('run identifiers must be single path components')
+     issues=frozen_design_issues(plan_path,plan,plan_sha256)
+-    checkpoints,checkpoint_issues=campaign_checkpoints(plan_path,plan_sha256,set(identifiers))
++    checkpoints,checkpoint_issues=campaign_checkpoints(plan_path,plan_sha256,identifiers)
+     issues.extend(checkpoint_issues)
+     records={spec['id']:collect_run(spec,plan_path.parent,plan,checkpoints.get(spec['id']))
+              for spec in specs}
+@@ -528,7 +536,8 @@ def analyze_campaign(plan_path, seed=20261130, resamples=20000):
+             'plan_sha256':plan_sha256,'configuration':plan['configuration'],
+             'analysis_amendment':plan.get('analysis_amendment'),
+             'analysis_source_sha256':{name:digest(Path(__file__).with_name(name)) for name in
+-                                      ('analyze_campaign.py','analyze_integration.py','analyze_pipeline.py','workload_manifest.py')},
++                                      ('analyze_campaign.py','run_campaign.py','analyze_integration.py',
++                                       'analyze_pipeline.py','workload_manifest.py')},
+             'primary_metric':{'name':PRIMARY,'unit':'request*ms','window_ns':1_500_000_000,
+                               'replicate':'One whole replay run per condition in each paired block.',
+                               'failure_rule':'Any unavailable planned pair blocks that regime/comparison; no complete-case effect is substituted.'},
+diff --git a/scripts/analyze_integration.py b/scripts/analyze_integration.py
+index 67d2491b..ba4790f7 100644
+--- a/scripts/analyze_integration.py
++++ b/scripts/analyze_integration.py
+@@ -111,12 +111,18 @@ def check_controls(rows, mode, static_weights=(1000,1000,1000), ttl_ns=TTL_NS):
+         previous = row
+         if row['backend'] != expected_backend or integer(row,'backend_ok') != 1:
+             issues.append({'code':'backend_failure_or_mismatch','epoch':epoch})
+-        if not (integer(row,'time_ns') <= integer(row,'update_begin_ns') <= integer(row,'update_end_ns')):
++        observed, now = integer(row, 'observed_mono_ns'), integer(row, 'time_ns')
++        begin, end = integer(row, 'update_begin_ns'), integer(row, 'update_end_ns')
++        if not now <= begin <= end:
+             issues.append({'code':'controller_time_order','epoch':epoch})
+-        duration_us=(integer(row,'update_end_ns')-integer(row,'update_begin_ns'))/1000
+-        if abs(float(row['backend_update_us'])-duration_us)>0.000001:
++        duration_us = (end - begin) / 1000
++        backend_us = float(row['backend_update_us'])
++        if not (math.isfinite(backend_us) and backend_us >= 0
++                and abs(backend_us - duration_us) <= 0.000001):
+             issues.append({'code':'backend_duration_mismatch','epoch':epoch})
+-        observed,now=integer(row,'observed_mono_ns'),integer(row,'time_ns')
++        map_us = float(row['map_update_us'])
++        if not 0 <= map_us <= duration_us or (expected_backend != 'bpos' and map_us != 0):
++            issues.append({'code':'invalid_map_update_duration','epoch':epoch})
+         age=float(row['observation_age_ms'])
+         if 0<observed<=now:
+             if not math.isfinite(age) or abs(age-(now-observed)/1e6)>0.000001:
+@@ -127,8 +133,11 @@ def check_controls(rows, mode, static_weights=(1000,1000,1000), ttl_ns=TTL_NS):
+         if not valid_output:
+             issues.append({'code':'invalid_output_vector','epoch':epoch})
+         if health=='healthy':
+-            if not (integer(row,'run_id') > 0 and 0 < observed <= now and now-observed <= ttl_ns):
++            if not (integer(row,'run_id') > 0 and 0 < observed <= now):
+                 issues.append({'code':'unhealthy_data_marked_healthy','epoch':epoch})
++            elif begin - observed > ttl_ns:
++                issues.append({'code': 'observation_expired_at_actuation', 'epoch': epoch,
++                               'age_ns': begin - observed, 'ttl_ns': ttl_ns})
+             if mode=='static' and output != tuple(static_weights):
+                 issues.append({'code':'static_weights_changed','epoch':epoch})
+         elif health in FALLBACK_HEALTH:
+@@ -256,7 +265,7 @@ def corroborated_nice_exit(control, stage, frames, expected_count, worker_cpu,
+         now=integer(control,'time_ns')
+         index=next((i for i,(run,time,_) in enumerate(frames) if (run,time)==(run_id,observed)),None)
+         if (index is None or index+1>=len(frames) or not 0<observed<=now<=begin<=end
+-                or now-observed>ttl_ns):
++                or begin-observed>ttl_ns):
+             return None
+         old_frame=frames[index][2];old=old_frame[stage]
+         old_count=integer(old,'count')
+@@ -269,10 +278,16 @@ def corroborated_nice_exit(control, stage, frames, expected_count, worker_cpu,
+         next_time=following[0][1]
+         # Current controllers keep ticking and log which later frame confirmed
+         # the exit. Earlier controllers could wait inside the apply interval.
+-        if confirmation_ns is not None and not observed < confirmation_ns <= begin + NICE_EXIT_GRACE_NS:
+-            return None
++        confirmation_limit = end
++        if confirmation_ns is not None:
++            if not observed < confirmation_ns <= begin + NICE_EXIT_GRACE_NS or not any(
++                run == run_id and at == confirmation_ns and integer(frame[stage], 'worker_state') == 4
++                and integer(frame[stage], 'healthy') == 1 for run, at, frame in following
++            ):
++                return None
++            confirmation_limit = confirmation_ns
+         confirmed=next((i for i,(run,at,frame) in enumerate(following)
+-                        if run==run_id and (at==confirmation_ns if confirmation_ns is not None else observed<at<=end)
++                        if run==run_id and observed<at<=confirmation_limit
+                         and integer(frame[stage],'worker_state')==4
+                         and integer(frame[stage],'healthy')==1),None)
+         if confirmed is None:
+@@ -294,13 +309,17 @@ def corroborated_nice_exit(control, stage, frames, expected_count, worker_cpu,
+         if (final_run!=run_id or not observed<final_time<=latest
+                 or any(integer(row,'healthy')!=1 for row in final_frame.values())):
+             return None
+-        last_sample=integer(final,'last_sample_ns')
+-        if not 0<last_sample<=end or last_sample<integer(old,'last_sample_ns'):
++        last_sample = integer(final, 'last_sample_ns')
++        old_sample = integer(old, 'last_sample_ns')
++        if not 0 < last_sample <= end:
+             return None
+         if old_count<expected_count:
+-            if last_sample<observed or last_sample<=integer(old,'last_sample_ns'):
++            # The worker timestamps computation before acquiring the state lock
++            # to increment its counter. A confirmed exit can show that advance
++            # even when the earlier observation saw the old counter.
++            if last_sample <= old_sample or (confirmed is None and last_sample < observed):
+                 return None
+-        elif last_sample!=integer(old,'last_sample_ns'):
++        elif last_sample != old_sample:
+             return None
+         fixed=('cpu_ns','runnable_delay_ns','compute_cpu_ns','last_sample_ns','phase')
+         for future_run,_,frame in following:
+@@ -579,6 +598,7 @@ def analyze_run(run):
+     static_match=re.search(r'static=\[([^\]]+)\]',controller_log)
+     if mode=='static' and (not static_match or tuple(int(x) for x in static_match.group(1).split(','))!=static):
+         issues.append({'code':'static_configuration_mismatch'})
++    healthy = [row for row in controls if row['health'] == 'healthy']
+     events=[];counts={};kernel_verified=False
+     if (run/'kernel.csv').exists():
+         inputs+=['kernel.csv','loader.log'];events=read_rows(run/'kernel.csv')
+@@ -586,8 +606,12 @@ def analyze_run(run):
+         matches=re.findall(r'enqueue_callbacks=(\d+) running_callbacks=(\d+) dispatch_callbacks=(\d+) moved=(\d+) stopping_callbacks=(\d+) event_drops=(\d+) storage_failures=(\d+) bypass_running=(\d+)',(run/'loader.log').read_text())
+         counts=dict(zip(['enqueue','running','dispatch','moved','stopping','event_drops','storage_failures','bypass_running'],map(int,matches[-1]))) if matches else {}
+         if counts.get('event_drops')!=0 or counts.get('storage_failures')!=0 or counts.get('stopping')!=len(events):issues.append({'code':'incomplete_kernel_diagnostics','counters':counts,'events':len(events)})
+-        if {integer(e,'stage') for e in events if integer(e,'reason')==0}!={0,1,2}:
+-            issues.append({'code':'valid_kernel_consumption_missing'})
++        healthy_epochs = {integer(row, 'epoch') for row in healthy}
++        consumed_stages = {integer(event, 'stage') for event in events
++                           if integer(event, 'reason') == 0 and integer(event, 'epoch') in healthy_epochs}
++        missing_stages = sorted(set(range(len(STAGES))) - consumed_stages)
++        if missing_stages:
++            issues.append({'code':'valid_kernel_consumption_missing','missing_healthy_stages':missing_stages})
+         kernel_verified=bool(events) and bool(counts)
+     elif mode not in ('linux','nice'):
+         if config.get('diagnostics'):issues.append({'code':'requested_kernel_diagnostics_missing'})
+@@ -618,7 +642,6 @@ def analyze_run(run):
+             stage_transitions.append({'stage':stage,'phase':integer(row,'phase'),'request_id':integer(row,'id'),
+                                       'observed_ns':integer(row,'observed_ns'),'arrival_ns':integer(original,'intended_ns'),
+                                       'lag_ms':(integer(row,'observed_ns')-integer(original,'intended_ns'))/1e6})
+-    healthy=[row for row in controls if row['health']=='healthy']
+     if not healthy:issues.append({'code':'healthy_controller_coverage_missing'})
+     cpu_match=re.findall(r'ticks=(\d+) cpu_ms=([0-9.]+) total_update_us=([0-9.]+)',controller_log)
+     controller_cpu={'ticks':int(cpu_match[-1][0]),'cpu_ms':float(cpu_match[-1][1]),'total_update_us':float(cpu_match[-1][2])} if cpu_match else None
+@@ -633,7 +656,7 @@ def analyze_run(run):
+     passed=not issues
+     # Keep correctness separate from completeness of optional diagnostics.
+     return {'schema':'bpos-integration-analysis-v1','passed':passed,
+-            'analysis_revision':'nice-weight-and-exit-validation-v4',
++            'analysis_revision':'actuation-freshness-and-nice-exit-v6',
+             'full_integration_verified':passed and runtime_policy and worker_identity and terminal_ack and delay_verified and (mode in ('linux','nice') or kernel_verified),
+             'mode':mode,'issues':issues,'limitations':limitations,
+             'input_sha256':{name:hashlib.sha256((run/name).read_bytes()).hexdigest() for name in inputs},
+diff --git a/scripts/analyze_weight_step.py b/scripts/analyze_weight_step.py
+index 973a9337..2dbdf5c3 100644
+--- a/scripts/analyze_weight_step.py
++++ b/scripts/analyze_weight_step.py
+@@ -10,6 +10,14 @@ import re
+ 
+ TTL = 250_000_000
+ TEXT = {'phase', 'state', 'kind'}
++REPETITIONS = {'publication': 1, 'steps': 3}
++STEP_WEIGHTS = {
++    'equal_before': (1000, 1000, 1000),
++    'favor_a': (1500, 750, 750),
++    'favor_b': (750, 1500, 750),
++    'equal_after': (1000, 1000, 1000),
++    'expiry': (1500, 750, 750),
++}
+ 
+ 
+ def read_csv(path):
+@@ -119,24 +127,52 @@ def analyze_trial(out, suite, worker_cpu=1):
+     expected_reasons = {'unpublished':3, 'alternating_stress':0, 'invalid_low':7, 'invalid_high':7,
+                         'invalid_sum':7, 'zero_timestamp':4, 'future_timestamp':5, 'stale_timestamp':6,
+                         'missing_registration':1, 'invalid_stage':2, 'valid_bounds':0}
++    expected_names = list(expected_reasons) + ['expiry'] if suite == 'publication' else list(STEP_WEIGHTS)
++    require([phase['phase'] for phase in phases] == expected_names, 'incomplete_phase_sequence')
++    previous_end = 0
+     for phase in phases:
+         name = phase['phase']
+-        lo = phase['start_ns'] + (1_000_000_000 if suite == 'steps' and name != 'expiry' else 100_000_000)
+-        hi = min(phase['end_ns'], phase['start_ns']+5_000_000_000)
++        start, end = phase['start_ns'], phase['end_ns']
++        ordered = previous_end <= start < end
++        previous_end = max(previous_end, end)
++        if not ordered:
++            require(False, 'phase_time_order', name)
++            continue
++        if name not in expected_names:
++            continue
++        expected_weights = STEP_WEIGHTS[name] if suite == 'steps' else None
++        if expected_weights is not None and tuple(vector(phase)) != expected_weights:
++            require(False, 'wrong_phase_weights', {'phase':name, 'expected':expected_weights})
++            continue
++        step = suite == 'steps' and name != 'expiry'
++        lo = start + (1_000_000_000 if step else 100_000_000)
++        measurement_end = start + 5_000_000_000
++        hi = min(end, measurement_end)
+         selected = [e for e in events if lo <= e['read_ns'] and e['stop_ns'] <= hi]
+         selected_samples = [s for s in samples if lo <= s['begin_ns'] <= hi]
+         require(len(selected) > 0 and len(selected_samples) > 0, 'empty_phase', name)
++        require(all(s['phase'] == name for s in selected_samples), 'wrong_sample_phase', name)
+         require(all(s['state']=='R' and s['processor']==worker_cpu and s['policy']==7 for s in selected_samples), 'not_runnable_or_enrolled', name)
+         require(all(e['runnable']==1 for e in selected), 'blocked_worker', name)
+-        result = {'phase':name, 'actual_duration_s':(phase['end_ns']-phase['start_ns'])/1e9,
++        result = {'phase':name, 'actual_duration_s':(end-start)/1e9,
+                   'kernel_reads':len(selected), 'reasons':dict(Counter(e['reason'] for e in selected))}
+         if name == 'expiry':
+-            last_pub = next(p for p in pubs if p['phase']=='expiry')
+-            after = [e for e in selected if e['read_ns'] > last_pub['updated_mono_ns']+TTL]
+-            before = [e for e in events if last_pub['end_ns'] <= e['read_ns'] <= last_pub['updated_mono_ns']+TTL]
+-            require(len([p for p in pubs if p['phase']=='expiry']) == 1, 'expiry_was_refreshed')
++            expiry_publications = [p for p in pubs if p['phase'] == name]
++            if len(expiry_publications) != 1:
++                require(False, 'expiry_publication_count', len(expiry_publications))
++                phase_results.append(result)
++                continue
++            last_pub, = expiry_publications
++            require(start <= last_pub['begin_ns'] <= last_pub['end_ns'] <= end, 'expiry_publication_time')
++            if expected_weights is not None:
++                require(tuple(vector(last_pub)) == expected_weights, 'wrong_expiry_weights')
++            expiry_epoch = last_pub['epoch']
++            deadline = last_pub['updated_mono_ns'] + TTL
++            after = [e for e in selected if e['read_ns'] > deadline]
++            before = [e for e in events if e['epoch'] == expiry_epoch and last_pub['end_ns'] <= e['read_ns'] <= deadline]
+             require(bool(before) and all(e['reason']==0 for e in before), 'expiry_no_live_prefix')
+-            require(bool(after) and all(e['reason']==6 and e['effective_weight']==1000 for e in after), 'expiry_not_equal')
++            require(bool(after) and all(e['epoch'] == expiry_epoch and e['reason'] == 6
++                                        and e['effective_weight'] == 1000 for e in after), 'expiry_not_equal')
+             first = min((e['read_ns'] for e in after), default=None)
+             result['first_stale_read_age_ms'] = (first-last_pub['updated_mono_ns'])/1e6 if first else None
+             result['stale_reads_by_stage'] = dict(Counter(e['stage'] for e in after))
+@@ -151,6 +187,8 @@ def analyze_trial(out, suite, worker_cpu=1):
+                 writes = len([p for p in pubs if p['phase']==name])
+                 require(writes >= 1000, 'insufficient_stress_writes', writes)
+                 result.update(publications=writes, observed_vectors=[{'stage':s, 'weights':w, 'reads':n} for (s,w),n in sorted(observed.items())])
++        elif hi < measurement_end:
++            require(False, 'short_step_phase', name)
+         else:
+             cpu = []
+             for stage in range(3):
+@@ -158,19 +196,19 @@ def analyze_trial(out, suite, worker_cpu=1):
+                 require(all(t1>t0 and y1>=y0 for (t0,y0),(t1,y1) in zip(points,points[1:])), 'cpu_clock_regressed')
+                 cpu.append(interpolate(points, hi)-interpolate(points, lo))
+             shares = [v/sum(cpu) for v in cpu]
+-            target = [v/3000 for v in vector(phase)]
++            target = [v/3000 for v in expected_weights]
+             errors = [100*(v-t) for v,t in zip(shares,target)]
+             utilization = sum(cpu)/(hi-lo)
+             require(all(abs(e) <= 5 for e in errors), 'share_tolerance', {'phase':name,'error_pp':errors})
+             require(utilization >= .80, 'insufficient_cpu_service', {'phase':name,'utilization':utilization})
+-            require(all(e['reason']==0 and vector(e)==vector(phase) for e in selected), 'wrong_settled_weights', name)
++            require(all(e['reason'] == 0 and tuple(vector(e)) == expected_weights
++                        and known.get(e['epoch'], {}).get('phase') == name for e in selected),
++                    'wrong_settled_weights', name)
+             if name in ('favor_a','favor_b'):
+                 favored = 0 if name=='favor_a' else 1
+                 require(all(shares[favored]>shares[s] for s in range(3) if s!=favored), 'wrong_response_direction', name)
+             result.update(interval_ns=[lo,hi],cpu_ns=cpu,shares=shares,expected_shares=target,error_pp=errors,cpu_utilization=utilization)
+         phase_results.append(result)
+-    expected_names = list(expected_reasons)+['expiry'] if suite=='publication' else ['equal_before','favor_a','favor_b','equal_after','expiry']
+-    require([p['phase'] for p in phases] == expected_names, 'incomplete_phase_sequence')
+     paths = {}
+     for value, label in [(1,'custom_enqueue'),(0,'without_custom_enqueue')]:
+         subset = [e for e in events if e['custom_enqueue']==value]
+@@ -189,11 +227,10 @@ def analyze_trial(out, suite, worker_cpu=1):
+                           'No pipeline performance or observation-freshness result.']}
+ 
+ 
+-def plot_run(root, output):
++def plot_run(trials, output):
+     import matplotlib
+     matplotlib.use('Agg')
+     import matplotlib.pyplot as plt
+-    trials = sorted(root.glob('trial-*'))
+     fig, axes = plt.subplots(len(trials),1,figsize=(10,3.2*len(trials)), squeeze=False, constrained_layout=True)
+     colors = ['#2266aa','#c45522','#27804d']
+     for ax, trial in zip(axes[:,0],trials):
+@@ -236,10 +273,18 @@ def main():
+     p.add_argument('--plot',type=Path)
+     args = p.parse_args()
+     protocol = json.loads((args.run/'protocol.json').read_text())
+-    result = {t.name:analyze_trial(t,protocol['suite'],protocol['worker_cpu']) for t in sorted(args.run.glob('trial-*'))}
++    suite = protocol.get('suite')
++    repetitions = protocol.get('repetitions')
++    if type(repetitions) is not int or repetitions != REPETITIONS.get(suite):
++        p.error('invalid suite or repetition count in protocol.json')
++    expected = [f'trial-{rep:02}' for rep in range(1, repetitions + 1)]
++    trials = sorted(args.run.glob('trial-*'))
++    if [trial.name for trial in trials] != expected or any(not trial.is_dir() for trial in trials):
++        p.error(f'{suite} requires these trial directories: {", ".join(expected)}')
++    result = {trial.name: analyze_trial(trial, suite, protocol['worker_cpu']) for trial in trials}
+     print(json.dumps(result,indent=2))
+     if args.plot:
+-        plot_run(args.run,args.plot)
++        plot_run(trials, args.plot)
+     return 0 if all(t['passed'] for t in result.values()) else 1
+ 
+ 
+diff --git a/scripts/demo_capture.py b/scripts/demo_capture.py
+index 294a8c8f..394770d4 100644
+--- a/scripts/demo_capture.py
++++ b/scripts/demo_capture.py
+@@ -313,8 +313,8 @@ def capture(args):
+         cast.emit("\x1b[?25l")
+         emit()
+         log = (out/"runner.log").open("x")
+-        child = subprocess.Popen(command,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,
+-                                 preexec_fn=prepare_runner)
++        child = subprocess.Popen(command,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,
++                                 stderr=subprocess.STDOUT,preexec_fn=prepare_runner)
+         actions.append({"action":"spawn", "label":"runner", "pid":child.pid, "mono_ns":time.monotonic_ns()})
+         deadline = time.monotonic()+args.timeout+60
+         while child.poll() is None:
+diff --git a/scripts/plan_repetitions.py b/scripts/plan_repetitions.py
+index 675f408a..e93e2f94 100644
+--- a/scripts/plan_repetitions.py
++++ b/scripts/plan_repetitions.py
+@@ -1,8 +1,8 @@
+ #!/usr/bin/env python3
+ """Freeze a bounded precision-based block count from diagnostic pairs only.
+ 
+-Planning rule is specified before the pilot: at least10, at most30 blocks per
+-regime; target approximate95% half-width <=10% of mean cost-only area using
++Planning rule is specified before the pilot: at least 10, at most 30 blocks per
++regime; target approximate 95% half-width <=10% of mean cost-only area using
+ 1.96*pilot SD/sqrt(n). Three pilot pairs are a noisy variance estimate, so this
+ is an exploratory precision heuristic, not a power or coverage guarantee.
+ The same maximum required count is applied to all regimes and comparisons.
+@@ -13,46 +13,73 @@ import math
+ from pathlib import Path
+ import statistics
+ 
+-from run_campaign import digest
++from analyze_campaign import MODES, analyze_campaign
+ 
+ 
+-def main():
+-    p=argparse.ArgumentParser(description=__doc__)
+-    p.add_argument('--plan',type=Path,required=True)
+-    p.add_argument('--output',type=Path,required=True)
+-    args=p.parse_args();plan=json.loads(args.plan.read_text());base=args.plan.parent
+-    if plan['role']!='pilot' or (base/'plan.sha256').read_text().split()[0]!=digest(args.plan):
++def repetition_plan(plan_path):
++    if json.loads(plan_path.read_text()).get('role') != 'pilot':
+         raise ValueError('frozen pilot plan required')
+-    status=json.loads((base/'campaign-status.json').read_text())
+-    if not status['complete'] or status['plan_sha256']!=digest(args.plan):raise ValueError('pilot incomplete')
+-    by={}
+-    for spec in plan['runs']:
+-        directory=base/'runs'/spec['id']
+-        receipt=json.loads((directory/'verification.json').read_text())
+-        integration=json.loads((directory/'integration.json').read_text())
+-        data=json.loads((directory/'analysis.json').read_text())
+-        if not receipt['passed'] or not integration['passed'] or data['status']!='complete':
+-            raise ValueError('invalid pilot run')
+-        by[(spec['regime'],spec['block'],spec['mode'])]=(data['primary']['mean_transition_area_request_ms'],spec['manifest_sha256'])
+-    rows=[]
+-    for regime in plan['configuration']['rates']:
+-        differences=[];controls=[]
+-        for block in range(1,plan['configuration']['blocks']+1):
+-            (a,ha),(b,hb)=by[(regime,block,'full')],by[(regime,block,'cost')]
+-            if ha!=hb:raise ValueError('unpaired pilot manifests')
+-            differences.append(a-b);controls.append(b)
+-        sd=statistics.stdev(differences);control=statistics.mean(controls)
+-        requested=math.ceil((1.96*sd/(.10*control))**2)
+-        rows.append({'regime':regime,'pilot_pairs':len(differences),'paired_sd_request_ms':sd,
+-                     'mean_control_request_ms':control,'formula_required_blocks':requested})
+-    required=max(r['formula_required_blocks'] for r in rows)
+-    selected=max(10,min(30,required))
+-    result={'schema':'bpos-repetition-plan-v1','blocks_per_regime':selected,'planned_runs':selected*3*7,
+-            'pilot_plan_sha256':digest(args.plan),'rule':__doc__,'regimes':rows,
+-            'budget_cap_reached':required>30,'assumption':'Pilot cost/full variability guides all contrasts; H1/H3 variance was not estimated separately.',
+-            'input_sha256':{str(p.relative_to(base)):digest(p) for p in base.glob('runs/*/*.json')}}
+-    with args.output.open('x') as f:json.dump(result,f,indent=2);f.write('\n')
+-    print(json.dumps({'blocks':selected,'runs':selected*21,'cap_reached':required>30}))
++    # Recompute metrics through the same checkpoint and raw-input checks used
++    # for held-out analysis. A standalone analysis.json can be regenerated.
++    campaign = analyze_campaign(plan_path)
++    if campaign['role'] != 'pilot' or not campaign['complete']:
++        problem = (campaign['issues'] or campaign['failures'] or ['wrong campaign role'])[0]
++        raise ValueError(f'pilot verification failed: {problem}')
++
++    config = campaign['configuration']
++    regimes, blocks = config['rates'], config['blocks']
++    if not regimes or type(blocks) is not int or blocks < 2:
++        raise ValueError('pilot requires at least two blocks per regime')
++    runs = campaign['runs']
++    by_condition = {(run['regime'], run['block'], run['mode']): run for run in runs}
++    expected = {(regime, block, mode) for regime in regimes
++                for block in range(1, blocks + 1) for mode in ('cost', 'full')}
++    if len(by_condition) != len(runs) or by_condition.keys() != expected:
++        raise ValueError('pilot requires one cost and one full run per planned block and regime')
++
++    rows = []
++    for regime in regimes:
++        differences, controls = [], []
++        for block in range(1, blocks + 1):
++            treatment = by_condition[regime, block, 'full']
++            control = by_condition[regime, block, 'cost']
++            if treatment['manifest_sha256'] != control['manifest_sha256']:
++                raise ValueError(f'unpaired pilot manifests for {regime} block {block}')
++            differences.append(treatment['primary'] - control['primary'])
++            controls.append(control['primary'])
++        sd = statistics.stdev(differences)
++        mean_control = statistics.mean(controls)
++        if mean_control <= 0:
++            raise ValueError(f'pilot mean cost-only area must be positive for {regime}')
++        requested = math.ceil((1.96 * sd / (.10 * mean_control))**2)
++        rows.append({'regime': regime, 'pilot_pairs': blocks, 'paired_sd_request_ms': sd,
++                     'mean_control_request_ms': mean_control, 'formula_required_blocks': requested})
++    required = max(row['formula_required_blocks'] for row in rows)
++    selected = max(10, min(30, required))
++    return {'schema': 'bpos-repetition-plan-v1', 'blocks_per_regime': selected,
++            'planned_runs': selected * len(regimes) * len(MODES),
++            'pilot_plan_sha256': campaign['plan_sha256'], 'rule': __doc__, 'regimes': rows,
++            'budget_cap_reached': required > 30,
++            'assumption': 'Pilot cost/full variability guides all contrasts; H1/H3 variance was not estimated separately.',
++            'analysis_source_sha256': campaign['analysis_source_sha256'],
++            'input_sha256': {str(Path('runs', run['id'], name)): sha
++                             for run in runs for name, sha in run['input_sha256'].items()}}
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--plan', type=Path, required=True)
++    parser.add_argument('--output', type=Path, required=True)
++    args = parser.parse_args()
++    try:
++        result = repetition_plan(args.plan)
++    except ValueError as error:
++        parser.error(str(error))
++    with args.output.open('x') as stream:
++        json.dump(result, stream, indent=2, allow_nan=False)
++        stream.write('\n')
++    print(json.dumps({'blocks': result['blocks_per_regime'], 'runs': result['planned_runs'],
++                      'cap_reached': result['budget_cap_reached']}))
+ 
+ 
+ if __name__=='__main__':main()
+diff --git a/scripts/run_campaign.py b/scripts/run_campaign.py
+index c0e1f93e..0c76f241 100644
+--- a/scripts/run_campaign.py
++++ b/scripts/run_campaign.py
+@@ -3,13 +3,14 @@
+ 
+ This process is unprivileged. For privileged trials, run from a terminal using
+ ordinary sudo authentication for the finite runner.
+-Plans and every attempted run are retained; a failed attempt stops the campaign.
+-Resume skips existing successful receipts and never overwrites an attempt.
+-Between trials, fsync evidence before atomically publishing progress. This adds
+-inter-run I/O/spacing, outside measured workloads; it cannot guarantee host-disk
+-durability if the VM/storage stack does not honor fsync.
++Plans and every attempted run are retained. A failed attempt stops the campaign.
++Flush the launch journal before spawning each trial and flush its evidence
++before atomically publishing progress. Resume verifies existing attempts.
++These writes happen outside measured workloads. Durability depends on the
++VM and storage stack honoring fsync.
+ """
+ import argparse
++import fcntl
+ import hashlib
+ import json
+ import os
+@@ -27,7 +28,7 @@ from analyze_integration import analyze_run
+ ROOT = Path(__file__).resolve().parent.parent
+ BINARY_PATHS = ('target/release/bpos-benchmark','target/release/bpos-controller',
+                 'crates/bpos-loader/target/release/bpos-loader','bpf/build/scx_bpos.bpf.o')
+-DURABILITY = 'fsync-evidence-before-atomic-status-v1; between-run I/O only'
++DURABILITY = 'fsync-launch-before-spawn-and-evidence-before-status-v2; between-run I/O only'
+ DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+ 
+ 
+@@ -95,19 +96,134 @@ def save(path,value):
+         os.close(directory)
+ 
+ 
+-def checkpoint_attempt(out,directory):
++def checkpoint_attempt(out):
+     """A failed flush propagates: no success status and no next workload."""
+     begin=time.monotonic_ns()
+     if out.exists() or out.is_symlink():
+         sync_tree(out)
+         sync_directory(out.parent)  # persist the run-directory entry too
+-    log=directory/'execution.jsonl'
+-    if log.exists() or log.is_symlink():sync_file(log)
+     return time.monotonic_ns()-begin
+ 
+ 
++def ordered_checkpoint_records(status, run_ids):
++    """Return the successful prefix shared by resume and offline analysis."""
++    records = status.get('records')
++    if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
++        raise ValueError('invalid campaign checkpoint records')
++    if ([record.get('id') for record in records] != run_ids[:len(records)]
++            or any(record.get('passed') is not True for record in records)):
++        raise ValueError('campaign checkpoint must record the successful prefix in plan order')
++    return records
++
++
++def load_checkpoint(path, plan_digest, run_ids):
++    if path.is_symlink():
++        raise ValueError(f'campaign checkpoint is a symlink: {path}')
++    try:
++        status = json.loads(path.read_bytes())
++    except FileNotFoundError:
++        return []
++    if not isinstance(status, dict) or status.get('plan_sha256') != plan_digest:
++        raise ValueError(f'campaign checkpoint differs from the frozen plan: {path}')
++    try:
++        records = ordered_checkpoint_records(status, run_ids)
++    except ValueError as error:
++        raise ValueError(f'{error}: {path}') from error
++    if status.get('complete') is not (len(records) == len(run_ids)):
++        raise ValueError(f'campaign completion flag differs from checkpointed prefix: {path}')
++    if status.get('failed_run') is not None:
++        raise RuntimeError(f'failed attempt {status["failed_run"]} is recorded in {path}')
++    return records
++
++
++def launch_prefix_length(path, run_ids):
++    """Return the plan position reached by an ordered launch journal.
++
++    A recovered attempt with complete evidence can have no launch entry.
++    A later launch still commits all earlier run IDs to evidence recovery.
++    """
++    if path.is_symlink():
++        raise ValueError(f'campaign launch journal is a symlink: {path}')
++    try:
++        stream = path.open('rb')
++    except FileNotFoundError:
++        return 0
++    positions = {run_id: index for index, run_id in enumerate(run_ids, start=1)}
++    prefix_length = 0
++    with stream:
++        for line_number, line in enumerate(stream, start=1):
++            location = f'{path}:{line_number}'
++            try:
++                record = json.loads(line)
++            except ValueError as error:
++                raise ValueError(f'invalid campaign launch record at {location}') from error
++            if (not line.endswith(b'\n') or not isinstance(record, dict)
++                    or not isinstance(record.get('id'), str)):
++                raise ValueError(f'invalid campaign launch record at {location}')
++            position = positions.get(record['id'], 0)
++            if position <= prefix_length:
++                raise ValueError(f'unknown, duplicate or out-of-order launch at {location}')
++            prefix_length = position
++    return prefix_length
++
++
++def verify_existing_attempt(out, spec, plan, checkpoint):
++    receipt, integration = out/'verification.json', out/'integration.json'
++    if out.is_symlink() or any(path.is_symlink() for path in (receipt, integration)):
++        raise ValueError(f'symlink in existing attempt: {out}')
++    if not (receipt.is_file() and integration.is_file()):
++        raise RuntimeError(f'missing or partial existing attempt preserved: {out}')
++    receipt_bytes, integration_bytes = receipt.read_bytes(), integration.read_bytes()
++    if checkpoint is not None:
++        for file, contents, field in (
++            (receipt, receipt_bytes, 'receipt_sha256'),
++            (integration, integration_bytes, 'integration_sha256'),
++        ):
++            if hashlib.sha256(contents).hexdigest() != checkpoint.get(field):
++                raise ValueError(f'checkpointed receipt changed: {file}')
++
++    result, checked = json.loads(receipt_bytes), json.loads(integration_bytes)
++    if result.get('passed') is not True or checked.get('passed') is not True:
++        raise RuntimeError(f'failed existing attempt preserved: {out}')
++    config = result.get('configuration', {})
++    required = {key: plan['configuration'][key] for key in ('capacity', 'worker_cpu', 'control_cpu', 'timeout')}
++    required.update({key: spec[key] for key in ('mode', 'static', 'frozen', 'diagnostics')})
++    if result.get('manifest_sha256') != spec['manifest_sha256'] or any(config.get(k) != v for k, v in required.items()):
++        raise ValueError(f'existing attempt differs from frozen spec: {out}')
++    if json.loads((out/'binary-sha256.json').read_text()) != plan['binary_sha256']:
++        raise ValueError(f'existing attempt used different binaries: {out}')
++    archived_sources = json.loads((out/'source-sha256.json').read_text())
++    if any(archived_sources.get(name) != value for name, value in plan['runner_source_sha256'].items()):
++        raise ValueError(f'existing attempt used different runner sources: {out}')
++
++    # A crash can leave a valid integration receipt before the status append.
++    # In either case verify the referenced raw evidence before proceeding.
++    inputs = checked.get('input_sha256')
++    if not isinstance(inputs, dict) or not inputs:
++        raise ValueError(f'existing attempt lacks raw input hashes: {out}')
++    for name, expected in inputs.items():
++        relative = Path(name)
++        raw = out/relative
++        if (relative.is_absolute() or '..' in relative.parts or raw.is_symlink()
++                or not raw.is_file() or digest(raw) != expected):
++            raise ValueError(f'existing raw evidence changed or missing: {raw}')
++    return checked
++
++
+ def run(plan_path, limit=None):
+-    plan_path=plan_path.resolve()
++    plan_path = Path(plan_path).resolve()
++    directory_fd = os.open(plan_path.parent, DIRECTORY_FLAGS)
++    try:
++        try:
++            fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        except BlockingIOError as error:
++            raise RuntimeError(f'campaign already has an active driver: {plan_path.parent}') from error
++        return _run_locked(plan_path, limit)
++    finally:
++        os.close(directory_fd)
++
++
++def _run_locked(plan_path, limit):
+     directory=plan_path.parent
+     plan_digest=digest(plan_path)
+     if (directory/'plan.sha256').read_text().split()[0]!=plan_digest:
+@@ -121,18 +237,21 @@ def run(plan_path, limit=None):
+         if digest(ROOT/p)!=h:raise ValueError(f'runner source changed after freeze: {p}')
+     if set(expected)!=set(BINARY_PATHS):raise ValueError('freeze must include all four binaries')
+     ids=[s['id'] for s in plan['runs']]
+-    if len(set(ids))!=len(ids) or any(not re.fullmatch(r'[A-Za-z0-9_-]+',s) for s in ids):
+-        raise ValueError('run IDs must be unique safe directory names')
++    if not ids or len(set(ids))!=len(ids) or any(not re.fullmatch(r'[A-Za-z0-9_-]+',s) for s in ids):
++        raise ValueError('plan requires at least one run and unique safe run IDs')
+     if any(digest(ROOT/p)!=h for p,h in expected.items()):
+         raise ValueError('binary changed after plan freeze; preserve plan and investigate')
++    status_path = directory/'campaign-status.json'
++    journal = directory/'execution.jsonl'
+     # Flush plan, manifests, original/source-plan provenance and their directory
+-    # entries before any workload. Existing attempts are checkpointed on resume.
++    # entries before any workload. Only unrecorded successes get new checkpoints.
+     sync_tree(directory,exclude=('runs',))
+     sync_directory(directory.parent)
++    records = load_checkpoint(status_path, plan_digest, ids)
++    launched_prefix = launch_prefix_length(journal, ids)
+     os.sched_setaffinity(0,{plan['configuration']['control_cpu']})
+     attempted=0
+-    records=[]
+-    for spec in plan['runs']:
++    for index, spec in enumerate(plan['runs']):
+         if digest(plan_path)!=plan_digest:raise ValueError('plan changed during execution')
+         if any(digest(ROOT/p)!=h for p,h in source_expected.items()):
+             raise ValueError('runner source changed during campaign')
+@@ -142,33 +261,9 @@ def run(plan_path, limit=None):
+         out=directory/'runs'/spec['id']
+         receipt=out/'verification.json'
+         integration=out/'integration.json'
+-        if out.exists():
+-            if not(receipt.exists() and integration.exists()):
+-                raise RuntimeError(f'partial existing attempt preserved: {out}')
+-            result=json.loads(receipt.read_text())
+-            checked=json.loads(integration.read_text())
+-            if not result.get('passed') or not checked.get('passed'):
+-                raise RuntimeError(f'failed existing attempt preserved: {out}')
+-            config=result.get('configuration',{})
+-            required={k:plan['configuration'][k] for k in ('capacity','worker_cpu','control_cpu','timeout')}
+-            required.update({k:spec[k] for k in ('mode','static','frozen','diagnostics')})
+-            if result.get('manifest_sha256')!=spec['manifest_sha256'] or any(config.get(k)!=v for k,v in required.items()):
+-                raise ValueError(f'existing attempt differs from frozen spec: {out}')
+-            if json.loads((out/'binary-sha256.json').read_text())!=expected:
+-                raise ValueError(f'existing attempt used different binaries: {out}')
+-            archived_sources=json.loads((out/'source-sha256.json').read_text())
+-            if any(archived_sources.get(name)!=value for name,value in source_expected.items()):
+-                raise ValueError(f'existing attempt used different runner sources: {out}')
+-            # A crash can persist the integration receipt before the raw-data
+-            # checkpoint. Never promote that attempt using passed flags alone.
+-            inputs=checked.get('input_sha256')
+-            if not isinstance(inputs,dict) or not inputs:
+-                raise ValueError(f'existing attempt lacks raw input hashes: {out}')
+-            for name,value in inputs.items():
+-                relative=Path(name)
+-                if (relative.is_absolute() or '..' in relative.parts or
+-                        (out/relative).is_symlink() or digest(out/relative)!=value):
+-                    raise ValueError(f'existing raw evidence changed: {out/name}')
++        checkpoint = records[index] if index < len(records) else None
++        if checkpoint is not None or index < launched_prefix or out.exists() or out.is_symlink():
++            checked = verify_existing_attempt(out, spec, plan, checkpoint)
+         else:
+             if limit is not None and attempted>=limit:break
+             if any(digest(ROOT/p)!=h for p,h in expected.items()):
+@@ -183,8 +278,11 @@ def run(plan_path, limit=None):
+             if spec['mode']!='linux':cmd.insert(0,'/usr/bin/sudo')
+             if spec['diagnostics']:cmd.append('--diagnostics')
+             print(json.dumps({'starting':spec['id'],'index':len(records)+1,'total':len(plan['runs'])}),flush=True)
+-            with (directory/'execution.jsonl').open('a') as log:
++            with journal.open('a', encoding='utf-8') as log:
+                 log.write(json.dumps({'id':spec['id'],'command':cmd,'started_ns':time.monotonic_ns()})+'\n')
++                log.flush()
++                os.fsync(log.fileno())
++            sync_directory(directory)
+             child_cpus={plan['configuration']['control_cpu'],plan['configuration']['worker_cpu']}
+             child=subprocess.Popen(cmd,cwd=ROOT,preexec_fn=lambda:os.sched_setaffinity(0,child_cpus))
+             try:code=child.wait(timeout=plan['configuration']['timeout']+60)
+@@ -201,19 +299,22 @@ def run(plan_path, limit=None):
+             except Exception as e:checked={'passed':False,'error':str(e)}
+             if out.exists():save(integration,checked)
+             if code or not result.get('passed') or not checked.get('passed'):
+-                checkpoint_attempt(out,directory)
+-                save(directory/'campaign-status.json',{'complete':False,'failed_run':spec['id'],
++                checkpoint_attempt(out)
++                save(status_path,{'complete':False,'failed_run':spec['id'],
+                      'records':records,'plan_sha256':plan_digest,'durability':DURABILITY})
+                 raise RuntimeError(f'run failed; raw evidence preserved: {out}')
+         if spec['diagnostics'] and not checked.get('full_integration_verified'):
+-            checkpoint_attempt(out,directory)
+-            save(directory/'campaign-status.json',{'complete':False,'failed_run':spec['id'],
+-                 'records':records,'plan_sha256':plan_digest,'durability':DURABILITY})
++            if checkpoint is None:
++                checkpoint_attempt(out)
++                save(status_path,{'complete':False,'failed_run':spec['id'],
++                     'records':records,'plan_sha256':plan_digest,'durability':DURABILITY})
+             raise RuntimeError(f'diagnostic integration gate failed: {out}')
+-        checkpoint_ns=checkpoint_attempt(out,directory)
++        if checkpoint is not None:
++            continue
++        checkpoint_ns=checkpoint_attempt(out)
+         records.append({'id':spec['id'],'passed':True,'receipt_sha256':digest(receipt),
+                         'integration_sha256':digest(integration),'evidence_checkpoint_ns':checkpoint_ns})
+-        save(directory/'campaign-status.json',{'complete':len(records)==len(plan['runs']),
++        save(status_path,{'complete':len(records)==len(plan['runs']),
+              'records':records,'plan_sha256':plan_digest,'durability':DURABILITY})
+     return len(records)==len(plan['runs'])
+ 
+diff --git a/scripts/run_pipeline.py b/scripts/run_pipeline.py
+index 0f42223f..8717a3c4 100644
+--- a/scripts/run_pipeline.py
++++ b/scripts/run_pipeline.py
+@@ -13,6 +13,7 @@ from pathlib import Path
+ import signal
+ import subprocess
+ import sys
++import tempfile
+ import time
+ import traceback
+ 
+@@ -22,6 +23,7 @@ from weight_step import capture_source, state, validation_lock, PINS
+ 
+ ROOT = Path(__file__).resolve().parent.parent
+ SCHEDSTATS = Path('/proc/sys/kernel/sched_schedstats')
++SHARED_MEMORY = Path('/dev/shm')
+ MODES = ('linux','equal','static','cost','frozen','full','nice')
+ 
+ 
+@@ -77,8 +79,7 @@ def run(args):
+     loader=benchmark=controller=None
+     stats_fd=None
+     old_program_ids=set()
+-    telemetry=Path('/dev/shm')/f'bpos-{os.getpid()}-{time.monotonic_ns()}'
+-    telemetry_identity=None
++    telemetry_directory=None
+     logs=[]
+     try:
+         capture_source(out)
+@@ -106,6 +107,9 @@ def run(args):
+             stats_fd=enable_runtime_stats()
+         report['schedstats_during']=SCHEDSTATS.read_text().strip()
+         os.sched_setaffinity(0,{args.control_cpu})
++        # Own the directory before a child can create the telemetry file.
++        telemetry_directory = tempfile.TemporaryDirectory(prefix='bpos-', dir=SHARED_MEMORY)
++        telemetry = Path(telemetry_directory.name)/'telemetry'
+         def launch(argv,name):
+             log=(out/f'{name}.log').open('w');logs.append(log)
+             report['commands'].append(argv)
+@@ -138,8 +142,6 @@ def run(args):
+         fault_deadline=time.monotonic()+args.kill_controller_after_ms/1000 if args.kill_controller_after_ms else None
+         with (out/'state.jsonl').open('w') as states:
+             while benchmark.poll() is None:
+-                if telemetry_identity is None and telemetry.exists():
+-                    st=telemetry.stat();telemetry_identity=(st.st_dev,st.st_ino)
+                 status=state()
+                 states.write(json.dumps({'mono_ns':time.monotonic_ns(),**status})+'\n');states.flush()
+                 if fault_deadline is not None and time.monotonic()>=fault_deadline:
+@@ -180,15 +182,17 @@ def run(args):
+             except BaseException as e:report['cleanup_errors'].append(f'{name}: {e}')
+             report[name+'_exit']=proc.returncode if proc else None
+         if stats_fd is not None:os.close(stats_fd)
+-        if telemetry_identity and telemetry.exists():
+-            st=telemetry.stat()
+-            if (st.st_dev,st.st_ino)==telemetry_identity:telemetry.unlink()
++        if telemetry_directory is not None:
++            try:
++                telemetry_directory.cleanup()
++            except OSError as error:
++                report['cleanup_errors'].append(f'telemetry: {error}')
+         report['schedstats_after']=SCHEDSTATS.read_text().strip()
+         report['after']=state()
+         report['proc_stat_after']=Path('/proc/stat').read_text()
+         report['remaining_pins']=[str(p) for p in PINS if p.exists()] if os.geteuid()==0 else None
+         report['cleanup_passed']=(report['after']['state']=='disabled' and not report['remaining_pins']
+-                                  and not telemetry.exists() and report['schedstats_after']==report['schedstats_before']
++                                  and report['schedstats_after']==report['schedstats_before']
+                                   and not report['cleanup_errors']
+                                   and all(not report.get('forced_'+n+'_kill',True) for n in ('benchmark','controller','loader'))
+                                   and all(p is None or p.returncode==0 for p in (benchmark,controller,loader)))
+diff --git a/scripts/test_campaign_analysis.py b/scripts/test_campaign_analysis.py
+index 1ecdd962..09594c3a 100644
+--- a/scripts/test_campaign_analysis.py
++++ b/scripts/test_campaign_analysis.py
+@@ -8,6 +8,8 @@ import unittest
+ 
+ from analyze_campaign import (MODES, RUNNER_HELPERS, VALIDATOR_PATH, analyze_campaign, collect_run, digest,
+                               paired_bootstrap, paired_comparisons)
++from analyze_integration import analyze_run
++from plan_repetitions import repetition_plan
+ from test_integration_analysis import fixture
+ 
+ 
+@@ -103,13 +105,18 @@ class PairedAnalysisTests(unittest.TestCase):
+ 
+ 
+ class CampaignReceiptTests(unittest.TestCase):
++    def checkpoint(self, root, run_id):
++        run = root/'runs'/run_id
++        return {'id':run_id, 'passed':True, 'receipt_sha256':digest(run/'verification.json'),
++                'integration_sha256':digest(run/'integration.json')}
++
+     def freeze(self,path,plan):
+         path.write_text(json.dumps(plan))
+         frozen=digest(path)
+         (path.parent/'plan.sha256').write_text(f'{frozen}  plan.json\n')
+         (path.parent/'campaign-status.json').write_text(json.dumps({
+             'complete':True,'plan_sha256':frozen,
+-            'records':[{'id':spec['id'],'passed':True} for spec in plan['runs']]}))
++            'records':[self.checkpoint(path.parent, spec['id']) for spec in plan['runs']]}))
+ 
+     def create_plan(self,directory,modes=('linux',),blocks=1,role='calibration'):
+         directory=Path(directory)
+@@ -125,6 +132,9 @@ class CampaignReceiptTests(unittest.TestCase):
+                 fixture(run_path,mode)
+                 (run_path/'source-sha256.json').write_text(json.dumps(helpers))
+                 (run_path/'binary-sha256.json').write_text('{}')
++                analysis=analyze_run(run_path)
++                self.assertTrue(analysis['passed'], analysis['issues'])
++                (run_path/'integration.json').write_text(json.dumps(analysis))
+                 receipt=json.loads((run_path/'verification.json').read_text())
+                 manifest=directory/'manifests'/'fixed.csv'
+                 manifest.write_bytes((run_path/'manifest.csv').read_bytes())
+@@ -157,7 +167,6 @@ class CampaignReceiptTests(unittest.TestCase):
+                 (run/'source-sha256.json').write_text(json.dumps(archived))
+                 continue
+             (run/'integration-original.json').write_text('{"passed": false, "analysis_revision": "old-test"}')
+-            (run/'integration.json').write_text('{"passed": true, "analysis_revision": "new-test"}')
+             reused.append({'id':spec['id'],'original_run_path':str(path.parent/'original-runs'/spec['id']),
+                            'original_integration_sha256':digest(run/'integration-original.json'),
+                            'fresh_integration_sha256':digest(run/'integration.json'),
+@@ -196,11 +205,12 @@ class CampaignReceiptTests(unittest.TestCase):
+         with tempfile.TemporaryDirectory() as directory:
+             path,plan=self.create_plan(directory,('static',))
+             spec=copy.deepcopy(plan['runs'][0]);spec['static']='1000,1000,1000'
+-            result=collect_run(spec,Path(directory),plan)
++            checkpoint=self.checkpoint(path.parent,spec['id'])
++            result=collect_run(spec,path.parent,plan,checkpoint)
+             self.assertFalse(result['usable'])
+             self.assertIn('control_configuration_differs_from_plan',[issue['code'] for issue in result['issues']])
+             (Path(directory)/spec['manifest']).write_text('changed')
+-            result=collect_run(plan['runs'][0],Path(directory),plan)
++            result=collect_run(plan['runs'][0],path.parent,plan,checkpoint)
+             self.assertIn('planned_manifest_changed_or_missing',[issue['code'] for issue in result['issues']])
+ 
+     def test_frozen_binary_manifest_mismatch_rejected(self):
+@@ -209,7 +219,8 @@ class CampaignReceiptTests(unittest.TestCase):
+             plan['binary_sha256']={'target/bin':'abc'}
+             run=Path(directory)/'runs'/plan['runs'][0]['id']
+             (run/'binary-sha256.json').write_text(json.dumps({'target/bin':'def'}))
+-            result=collect_run(plan['runs'][0],Path(directory),plan)
++            spec=plan['runs'][0]
++            result=collect_run(spec,path.parent,plan,self.checkpoint(path.parent,spec['id']))
+             self.assertFalse(result['usable'])
+             self.assertIn('binary_differs_from_frozen_plan',[issue['code'] for issue in result['issues']])
+ 
+@@ -230,6 +241,96 @@ class CampaignReceiptTests(unittest.TestCase):
+             self.assertTrue(result['complete'],(result['issues'],result['failures']))
+             self.assertTrue(all(r['estimate']['n_pairs']==2 for r in result['comparisons']))
+ 
++    def test_checkpoint_rejects_a_changed_but_valid_completion_journal(self):
++        with tempfile.TemporaryDirectory() as directory:
++            plan,_=self.create_plan(directory,MODES,role='evaluation')
++            run=plan.parent/'runs'/'b1-cost'
++            journal=run/'requests.completions.csv'
++            journal.write_bytes(journal.read_bytes().replace(b'2500000000', b'2550000000'))
++            self.assertTrue(analyze_run(run)['passed'])
++            result=analyze_campaign(plan,resamples=10)
++            self.assertFalse(result['complete'])
++            self.assertEqual(result['failures'],[{'id':'b1-cost','issues':[
++                {'code':'checkpoint_input_hash_mismatch','files':[journal.name]}]}])
++            self.assertIsNone(next(c for c in result['comparisons'] if c['hypothesis']=='H1')['estimate'])
++
++    def test_checkpoint_requires_matching_saved_receipts(self):
++        for name in ('integration.json','verification.json'):
++            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
++                plan,_=self.create_plan(directory)
++                changed=plan.parent/'runs'/'b1-linux'/name
++                changed.write_bytes(changed.read_bytes()+b'\n')
++                result=analyze_campaign(plan,resamples=10)
++                self.assertFalse(result['complete'])
++                self.assertEqual(result['failures'][0]['issues'],
++                                 [{'code':'checkpoint_receipt_hash_mismatch','file':name}])
++
++    def test_repetition_plan_uses_verified_raw_metrics(self):
++        with tempfile.TemporaryDirectory() as directory:
++            plan, _ = self.create_plan(directory, ('cost', 'full'), blocks=2, role='pilot')
++            runs = plan.parent/'runs'
++            for run in runs.iterdir():
++                saved = json.loads((run/'integration.json').read_text())['completion']
++                (run/'analysis.json').write_text(json.dumps(saved))
++            expected = repetition_plan(plan)
++            self.assertEqual(expected['blocks_per_regime'], 10)
++            self.assertIn('runs/b1-full/integration.json', expected['input_sha256'])
++
++            derived = runs/'b1-full'/'analysis.json'
++            changed = json.loads(derived.read_text())
++            changed['primary']['mean_transition_area_request_ms'] = 1_000_000
++            derived.write_text(json.dumps(changed))
++            self.assertEqual(repetition_plan(plan), expected)
++
++            journal = runs/'b1-full'/'requests.completions.csv'
++            journal.write_bytes(journal.read_bytes().replace(b'2500000000', b'2550000000'))
++            with self.assertRaisesRegex(ValueError, 'checkpoint_input_hash_mismatch'):
++                repetition_plan(plan)
++
++    def test_complete_status_requires_an_unambiguous_checkpoint_per_run(self):
++        for change in ('missing','duplicate','no_hashes'):
++            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
++                plan,_=self.create_plan(directory)
++                path=plan.parent/'campaign-status.json'
++                status=json.loads(path.read_text())
++                records=status['records']
++                if change=='missing':
++                    records.clear()
++                elif change=='duplicate':
++                    records.append(records[0])
++                else:
++                    del records[0]['receipt_sha256']
++                path.write_text(json.dumps(status))
++                result=analyze_campaign(plan,resamples=10)
++                self.assertFalse(result['complete'])
++                self.assertEqual(result['usable_runs'],0)
++
++    def test_checkpoint_order_and_failure_markers_block_evaluation(self):
++        with tempfile.TemporaryDirectory() as directory:
++            plan, _ = self.create_plan(directory, MODES, role='evaluation')
++            status = plan.parent/'campaign-status.json'
++            complete = json.loads(status.read_text())
++            changes = (
++                ({'records':list(reversed(complete['records']))}, 'campaign_status_records_invalid'),
++                ({'failed_run':'b1-full'}, 'campaign_run_failed'),
++            )
++            for change, issue in changes:
++                with self.subTest(issue=issue):
++                    status.write_text(json.dumps(complete | change))
++                    result = analyze_campaign(plan, resamples=10)
++                    self.assertFalse(result['complete'])
++                    self.assertIn(issue, [row['code'] for row in result['issues']])
++                    self.assertTrue(all(row['status'] == 'blocked' for row in result['comparisons']))
++
++    def test_duplicate_launch_prevents_using_pilot_for_repetition_planning(self):
++        with tempfile.TemporaryDirectory() as directory:
++            path, plan = self.create_plan(directory, ('cost', 'full'), blocks=2, role='pilot')
++            records = [json.dumps({'id':spec['id']}) for spec in plan['runs']]
++            records.insert(1, records[0])
++            (path.parent/'execution.jsonl').write_text('\n'.join(records)+'\n')
++            with self.assertRaisesRegex(ValueError, 'campaign_launch_journal_invalid'):
++                repetition_plan(path)
++
+     def test_editing_plan_after_execution_blocks_all_effects(self):
+         with tempfile.TemporaryDirectory() as directory:
+             path,plan=self.create_plan(directory,MODES,blocks=2,role='evaluation')
+@@ -344,6 +445,9 @@ class CampaignReceiptTests(unittest.TestCase):
+                 self.amend_plan(path,plan)
+                 altered=path.parent/'runs'/'b1-cost'/filename
+                 altered.write_bytes(altered.read_bytes()+b'\n')
++                if filename=='integration.json':
++                    # A matching status hash cannot override the amendment's separate frozen hash.
++                    self.freeze(path,plan)
+                 result=analyze_campaign(path,resamples=100)
+                 failed=next(r for r in result['runs'] if r['id']=='b1-cost')
+                 self.assertIn(code,[i['code'] for i in failed['issues']])
+diff --git a/scripts/test_campaign_durability.py b/scripts/test_campaign_durability.py
+index 00a61e40..22420fdf 100644
+--- a/scripts/test_campaign_durability.py
++++ b/scripts/test_campaign_durability.py
+@@ -1,12 +1,13 @@
+ """Offline durability/failure-order checks; subprocesses are always mocked."""
+ from contextlib import ExitStack
++import fcntl
+ import hashlib
+ import json
+ import os
+ from pathlib import Path
+ import tempfile
+ import unittest
+-from unittest.mock import patch
++from unittest.mock import Mock, patch
+ 
+ import run_campaign as driver
+ 
+@@ -76,11 +77,14 @@ class CampaignDurabilityTests(unittest.TestCase):
+             class Child:
+                 def wait(self,timeout):return 0 if passed else 1
+             return Child()
++        def analyze(out):
++            inputs = {str(p.relative_to(out)): driver.digest(p) for p in out.rglob('*') if p.is_file()}
++            return {'passed': passed, 'input_sha256': inputs}
+         stack.enter_context(patch.object(driver,'ROOT',self.checkout))
+         stack.enter_context(patch.object(driver.os,'sched_setaffinity'))
+         stack.enter_context(patch.object(driver.os,'fsync',side_effect=fsync))
+         stack.enter_context(patch.object(driver.os,'replace',side_effect=replace))
+-        stack.enter_context(patch.object(driver,'analyze_run',return_value={'passed':passed}))
++        stack.enter_context(patch.object(driver,'analyze_run',side_effect=analyze))
+         return stack.enter_context(patch.object(driver.subprocess,'Popen',side_effect=launch))
+ 
+     def test_plan_and_all_raw_files_are_durable_before_status_and_next_launch(self):
+@@ -97,6 +101,10 @@ class CampaignDurabilityTests(unittest.TestCase):
+         self.assertIn(('fsync',self.base),self.events[:launches[0]])
+         for index,spec in enumerate(self.specs):
+             out=self.campaign/'runs'/spec['id'];publication=publications[index]
++            previous = publications[index-1] + 1 if index else 0
++            journal_flush = self.events.index(('fsync', self.campaign/'execution.jsonl'),
++                                              previous, launches[index])
++            self.assertIn(('fsync', self.campaign), self.events[journal_flush+1:launches[index]])
+             between=self.events[launches[index]:publication]
+             for name in ('raw.csv','verification.json','integration.json','binary-sha256.json','source-sha256.json',
+                          'source.tar.gz','nested/extra.log','nested','.'):
+@@ -105,7 +113,6 @@ class CampaignDurabilityTests(unittest.TestCase):
+             directory=max(i for i,e in enumerate(self.events[:publication]) if e==('fsync',out))
+             parent=max(i for i,e in enumerate(self.events[:publication]) if e==('fsync',out.parent))
+             self.assertLess(raw,directory);self.assertLess(directory,parent)
+-            self.assertIn(('fsync',self.campaign/'execution.jsonl'),between)
+             end=launches[index+1] if index+1<len(launches) else len(self.events)
+             self.assertIn(('fsync',self.campaign),self.events[publication+1:end])
+         result=json.loads(status.read_text())
+@@ -141,6 +148,92 @@ class CampaignDurabilityTests(unittest.TestCase):
+         self.assertEqual(before,{p.relative_to(out):hashlib.sha256(p.read_bytes()).hexdigest()
+                                  for p in out.rglob('*') if p.is_file()})
+ 
++    def test_resume_appends_to_checkpoint_and_preserves_completed_status(self):
++        child = self.mocks()
++        status = self.campaign/'campaign-status.json'
++        self.assertFalse(driver.run(self.plan, limit=1))
++        first = json.loads(status.read_bytes())['records'][0]
++
++        self.assertTrue(driver.run(self.plan))
++        complete = status.read_bytes()
++        self.assertEqual(json.loads(complete)['records'][0], first)
++        self.assertEqual(child.call_count, 2)
++
++        self.events.clear()
++        self.assertTrue(driver.run(self.plan, limit=0))
++        self.assertNotIn(('replace', status), self.events)
++        self.assertEqual(status.read_bytes(), complete)
++        self.assertEqual(child.call_count, 2)
++
++    def test_resume_stops_before_launch_when_a_checkpointed_run_has_changed(self):
++        child = self.mocks()
++        self.assertFalse(driver.run(self.plan, limit=1))
++        status = self.campaign/'campaign-status.json'
++        before = status.read_bytes()
++        out = self.campaign/'runs/run-1'
++        for name, message in (('integration.json', 'checkpointed receipt changed'),
++                              ('verification.json', 'checkpointed receipt changed'),
++                              ('raw.csv', 'existing raw evidence changed')):
++            with self.subTest(name=name):
++                path = out/name
++                original = path.read_bytes()
++                path.write_bytes(original + b'\n')
++                with self.assertRaisesRegex(ValueError, message):
++                    driver.run(self.plan)
++                self.assertEqual(status.read_bytes(), before)
++                self.assertEqual(child.call_count, 1)
++                path.write_bytes(original)
++
++        out.rename(self.base/'missing-attempt')
++        with self.assertRaisesRegex(RuntimeError, 'missing or partial existing attempt'):
++            driver.run(self.plan)
++        self.assertEqual(status.read_bytes(), before)
++        self.assertEqual(child.call_count, 1)
++
++    def test_resume_never_relaunches_an_interrupted_attempt_without_a_run_directory(self):
++        child = self.mocks()
++        self.assertFalse(driver.run(self.plan, limit=1))
++        status = self.campaign/'campaign-status.json'
++        checkpoint_before = status.read_bytes()
++
++        interrupted = Mock()
++        interrupted.wait.side_effect = [KeyboardInterrupt('interrupted during startup'), -15]
++        with patch.object(driver.subprocess, 'Popen', return_value=interrupted):
++            with self.assertRaises(KeyboardInterrupt):
++                driver.run(self.plan)
++
++        journal = self.campaign/'execution.jsonl'
++        launches = journal.read_bytes()
++        self.assertEqual([json.loads(line)['id'] for line in launches.splitlines()], ['run-1', 'run-2'])
++        self.assertFalse((self.campaign/'runs/run-2').exists())
++        with self.assertRaisesRegex(RuntimeError, 'missing or partial existing attempt.*run-2'):
++            driver.run(self.plan)
++        self.assertEqual(journal.read_bytes(), launches)
++        self.assertEqual(status.read_bytes(), checkpoint_before)
++        self.assertEqual(child.call_count, 1)
++
++    def test_truncated_or_reordered_launch_journal_blocks_resume(self):
++        child = self.mocks()
++        journal = self.campaign/'execution.jsonl'
++        for data in (b'{"id":"run-1"}', b'{"id":"run-2"}\n{"id":"run-1"}\n'):
++            with self.subTest(data=data):
++                journal.write_bytes(data)
++                with self.assertRaisesRegex(ValueError, 'launch.*execution.jsonl'):
++                    driver.run(self.plan)
++                self.assertEqual(journal.read_bytes(), data)
++        child.assert_not_called()
++
++    def test_second_driver_cannot_enter_same_campaign(self):
++        child = self.mocks()
++        fd = os.open(self.campaign, driver.DIRECTORY_FLAGS)
++        try:
++            fcntl.flock(fd, fcntl.LOCK_EX)
++            with self.assertRaisesRegex(RuntimeError, 'active driver'):
++                driver.run(self.plan)
++        finally:
++            os.close(fd)
++        child.assert_not_called()
++
+     def test_failed_workload_evidence_is_flushed_and_preserved_without_next_launch(self):
+         child=self.mocks(passed=False)
+         with self.assertRaisesRegex(RuntimeError,'run failed'):driver.run(self.plan)
+diff --git a/scripts/test_integration_analysis.py b/scripts/test_integration_analysis.py
+index 628c5e17..d2ef367f 100644
+--- a/scripts/test_integration_analysis.py
++++ b/scripts/test_integration_analysis.py
+@@ -34,8 +34,9 @@ def control(epoch=1, health='healthy', mode='static', timestamp=1100*MS):
+     for index, stage in enumerate(STAGES):
+         row['weight_'+stage] = output[index]
+         row['published_'+stage] = output[index] if row['backend'] == 'bpos' else ''
+-        row['requested_nice_'+stage] = 0 if mode == 'nice' else ''
+-        row['actual_nice_'+stage] = 0 if mode == 'nice' else ''
++        priority = ((1, 0, -1)[index] if health == 'healthy' else 0) if mode == 'nice' else ''
++        row['requested_nice_'+stage] = priority
++        row['actual_nice_'+stage] = priority
+     return {key:str(value) for key,value in row.items()}
+ 
+ 
+@@ -166,10 +167,51 @@ class IntegrationTests(unittest.TestCase):
+         rows[0]['weight_a']='999'
+         self.assertIn('fallback_not_equal',{issue['code'] for issue in check_controls(rows,'static',(600,1000,1400))})
+ 
++    def test_observation_must_be_fresh_at_actuation(self):
++        def delay_update(rows, age_ns):
++            row = rows[1]
++            begin = int(row['observed_mono_ns']) + age_ns
++            row.update(update_begin_ns=str(begin), update_end_ns=str(begin + 2000))
++
++        result = self.mutate('weights.csv', lambda rows: delay_update(rows, 250 * MS), 'nice')
++        self.assertTrue(result['full_integration_verified'], result['issues'])
++        result = self.mutate('weights.csv', lambda rows: delay_update(rows, 250 * MS + 1), 'nice')
++        self.assert_issue(result, 'observation_expired_at_actuation')
++
+     def test_mixed_kernel_tuple_rejected(self):
+         result=self.mutate('kernel.csv',lambda rows:rows[0].update(updated_mono_ns=str(int(rows[0]['updated_mono_ns'])+1)))
+         self.assert_issue(result,'mixed_kernel_tuple')
+ 
++    def test_each_stage_must_consume_a_healthy_controller_epoch(self):
++        for missing in ((2,), (0, 1, 2)):
++            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
++                path = fixture(directory, 'static')
++                controls = read_rows(path/'weights.csv')
++                events = [event(controls[0] if stage in missing else publication, stage)
++                          for publication in controls[1:3] for stage in range(3)]
++                events.sort(key=lambda row: int(row['read_ns']))
++                write_csv(path/'kernel.csv', events)
++                result = analyze_run(path)
++                self.assertFalse(result['full_integration_verified'])
++                self.assertEqual(result['issues'], [
++                    {'code':'valid_kernel_consumption_missing','missing_healthy_stages':list(missing)},
++                ])
++
++    def test_invalid_backend_and_map_timings_fail_integration(self):
++        cases = (
++            ('full', 'backend_update_us', 'NaN', 'backend_duration_mismatch'),
++            ('full', 'backend_update_us', 'inf', 'backend_duration_mismatch'),
++            ('full', 'map_update_us', 'NaN', 'invalid_map_update_duration'),
++            ('full', 'map_update_us', '-123', 'invalid_map_update_duration'),
++            ('full', 'map_update_us', '3', 'invalid_map_update_duration'),
++            ('linux', 'map_update_us', '1', 'invalid_map_update_duration'),
++            ('nice', 'map_update_us', '1', 'invalid_map_update_duration'),
++        )
++        for mode, field, value, issue in cases:
++            with self.subTest(mode=mode, field=field, value=value):
++                result = self.mutate('weights.csv', lambda rows: rows[1].update({field:value}), mode)
++                self.assert_issue(result, issue)
++
+     def test_lost_kernel_event_rejected(self):
+         self.assert_issue(self.mutate('kernel.csv',lambda rows:rows.pop()),'incomplete_kernel_diagnostics')
+ 
+@@ -184,7 +226,12 @@ class IntegrationTests(unittest.TestCase):
+         self.assert_issue(self.mutate('requests.observations.csv',lambda rows:rows[3].update(start_ticks='999')),'worker_identity_changed')
+ 
+     def test_nice_readback_must_match(self):
+-        self.assert_issue(self.mutate('weights.csv',lambda rows:rows[1].update(actual_nice_a='1'),'nice'),'nice_readback_mismatch')
++        self.assert_issue(self.mutate('weights.csv',lambda rows:rows[1].update(actual_nice_a='0'),'nice'),'nice_readback_mismatch')
++
++    def test_nice_request_must_match_weight_even_when_readback_agrees(self):
++        result=self.mutate('weights.csv',lambda rows:rows[1].update(requested_nice_a='0',actual_nice_a='0'),'nice')
++        self.assert_issue(result,'nice_request_weight_mismatch')
++        self.assertFalse(result['full_integration_verified'])
+ 
+     def test_nice_exit_skip_records_absence_without_inventing_readback(self):
+         publication,frames=nice_exit_fixture()
+@@ -223,6 +270,17 @@ class IntegrationTests(unittest.TestCase):
+         publication['update_end_ns']=str(1119*MS)
+         self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True))
+ 
++    def test_nice_exit_can_be_confirmed_on_a_later_tick_without_extending_apply_time(self):
++        publication,frames=nice_exit_fixture()
++        frames[0][2][0]['count']=8
++        active={stage:{**row,'count':9} for stage,row in frames[0][2].items()}
++        frames.insert(1,(88,1110*MS,active))
++        self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True))
++        proof=corroborated_nice_exit(publication,0,frames,10,1,complete_run=True,confirmation_ns=1120*MS)
++        self.assertEqual(proof['confirmed_observation_ns'],1120*MS)
++        self.assertEqual(proof['update_end_ns'],int(publication['update_end_ns']))
++        self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True,confirmation_ns=1110*MS))
++
+     def test_nice_exit_rejects_missing_or_ambiguous_completion_evidence(self):
+         changes=[
+             ('next_active',1,'worker_state',2),('next_unhealthy',1,'healthy',0),
+@@ -264,6 +322,10 @@ class IntegrationTests(unittest.TestCase):
+         self.assertIsNone(corroborated_nice_exit(publication,0,frames,10,1))
+         publication['health']='cold_start'
+         self.assertIsNotNone(corroborated_nice_exit(publication,0,frames,10,1,complete_run=True))
++        begin = int(publication['observed_mono_ns']) + 251 * MS
++        publication.update(update_begin_ns=str(begin), update_end_ns=str(begin + 2000))
++        self.assertIsNone(corroborated_nice_exit(publication, 0, frames, 10, 1, complete_run=True,
++                                                  confirmation_ns=frames[1][1]))
+ 
+     def test_nice_exit_is_narrowly_applied_by_complete_run_analysis(self):
+         with tempfile.TemporaryDirectory() as directory:
+@@ -290,6 +352,35 @@ class IntegrationTests(unittest.TestCase):
+             (path/'verification.json').write_text(json.dumps(receipt))
+             self.assert_issue(analyze_run(path),'nice_identity_or_readback_missing')
+ 
++    def test_nice_exit_receipt_links_a_later_observation(self):
++        with tempfile.TemporaryDirectory() as directory:
++            path = fixture(directory,'nice')
++            controls = read_rows(path/'weights.csv')
++            controls[2]['actual_nice_a'] = ''
++            controls[-1] = control(4,'terminal','nice',2200*MS)
++            write_csv(path/'weights.csv', controls)
++            rows = read_rows(path/'requests.observations.csv')
++            rows[6].update(count='1', compute_cpu_ns=str(MS), last_sample_ns=str(2090*MS))
++            rows[9:9] = [{**row,'time_ns':str(2120*MS)} for row in rows[6:9]]
++            for row in rows[-3:]:
++                row.update(time_ns=str(2200*MS), last_sample_ns=str(2200*MS))
++            # Computation ended before the observer acquired the lock, but the
++            # worker had yet to acquire it to commit the final count.
++            rows[-3]['last_sample_ns'] = str(2100*MS-1)
++            write_csv(path/'requests.observations.csv',rows)
++            completions = read_rows(path/'requests.completions.csv')
++            completions[-1]['finished_ns'] = str(2150*MS)
++            write_csv(path/'requests.completions.csv',completions)
++            self.assert_issue(analyze_run(path),'nice_identity_or_readback_missing')
++
++            log = path/'controller.log'
++            with log.open('a') as stream:
++                stream.write(f'[bpos-controller] nice_exit_confirmed epoch=3 stage=0 observed_mono_ns={2200*MS}\n')
++            result = analyze_run(path)
++            self.assertTrue(result['full_integration_verified'],result['issues'])
++            self.assertEqual(len(result['nice_lifecycle_skips']),1)
++            self.assertEqual(result['nice_lifecycle_skips'][0]['confirmed_observation_ns'],2200*MS)
++
+     def test_nice_missing_readback_while_active_still_fails(self):
+         result=self.mutate('weights.csv',lambda rows:rows[1].update(actual_nice_a=''),'nice')
+         self.assert_issue(result,'nice_identity_or_readback_missing')
+diff --git a/scripts/test_pipeline_analysis.py b/scripts/test_pipeline_analysis.py
+index 5e1e4cfc..7f2a3168 100644
+--- a/scripts/test_pipeline_analysis.py
++++ b/scripts/test_pipeline_analysis.py
+@@ -1,15 +1,20 @@
+ """M3 workload identity and independent finite-trace metric regressions."""
++from argparse import Namespace
+ import csv
+ import hashlib
+ import json
+ from pathlib import Path
+ import random
++import signal
+ import tempfile
+ import unittest
++from unittest.mock import Mock, patch
+ 
++import run_pipeline
+ from analyze_pipeline import (ARRIVAL_FIELDS, COMPLETION_FIELDS, analyze,
+                               clipped_area_ns, sweep_area_ns)
+-from workload_manifest import FIELDS, ITERATIONS, csv_bytes, generate, load_manifest, write_manifest
++from workload_manifest import (FIELDS, ITERATIONS, MAX_OPS_PER_MS, MAX_STAGE_ITERATIONS,
++                               csv_bytes, generate, load_manifest, write_manifest)
+ from validate_pipeline import (arrivals_match_manifest, cold_start_verified, counter_monotonicity,
+                                fallback_checks, observation_summary, snapshot_coherence, source_fallback_checks)
+ 
+@@ -47,6 +52,18 @@ class ManifestTests(unittest.TestCase):
+             with self.subTest(config=config), self.assertRaises(ValueError):
+                 generate(**config)
+ 
++    def test_stage_iteration_limit_matches_replay(self):
++        rows = generate(MAX_OPS_PER_MS, rate="1", phase_seconds="1", phases=1)
++        self.assertEqual(rows[0]['iterations_c'], MAX_STAGE_ITERATIONS)
++        with self.assertRaisesRegex(ValueError, 'ops-per-ms'):
++            generate(MAX_OPS_PER_MS+1, rate="1", phase_seconds="1", phases=1)
++        with tempfile.TemporaryDirectory() as directory:
++            path = Path(directory)/"work.csv"
++            rows[0]['iterations_c'] += 1
++            write_csv(path, FIELDS, rows)
++            with self.assertRaisesRegex(ValueError, 'stage operation count'):
++                load_manifest(path)
++
+     def test_hash_roundtrip_and_no_overwrite(self):
+         with tempfile.TemporaryDirectory() as directory:
+             path = Path(directory)/"work.csv"
+@@ -236,6 +253,65 @@ class TraceTests(unittest.TestCase):
+         self.assertIsNone(result["primary"])
+ 
+ 
++class PipelineRunnerTests(unittest.TestCase):
++    def test_startup_interrupt_removes_telemetry_before_first_state_sample(self):
++        with tempfile.TemporaryDirectory() as directory:
++            root = Path(directory)
++            shared_memory = root/"shm"
++            shared_memory.mkdir()
++            schedstats = root/"schedstats"
++            schedstats.write_text("0\n")
++            manifest = root/"work.csv"
++            manifest.write_bytes(csv_bytes(generate(1000, rate="10", phase_seconds="1", phases=2)))
++            args = Namespace(output=root/"run", manifest=manifest, mode="linux",
++                             capacity=8, worker_cpu=1, control_cpu=0, timeout=10,
++                             static="1000,1000,1000", frozen="1,1,1.5",
++                             profile_bpf=False, kill_controller_after_ms=0)
++            for path in ("target/release/bpos-benchmark", "target/release/bpos-controller",
++                         "crates/bpos-loader/target/release/bpos-loader", "bpf/build/scx_bpos.bpf.o"):
++                binary = root/path
++                binary.parent.mkdir(parents=True, exist_ok=True)
++                binary.write_bytes(b"test binary")
++
++            controller = Mock(returncode=0)
++            controller.poll.return_value = 0
++            benchmark = Mock(returncode=-signal.SIGINT)
++            benchmark.poll.side_effect = [KeyboardInterrupt("startup interrupted"), None]
++            telemetry = None
++
++            def launch(argv, **kwargs):
++                nonlocal telemetry
++                if Path(argv[0]).name == "bpos-controller":
++                    return controller
++                telemetry = Path(argv[argv.index("--telemetry")+1])
++                self.assertEqual(telemetry.parent.parent, shared_memory)
++                telemetry.write_bytes(b"owned telemetry")
++                return benchmark
++
++            def stop_benchmark(timeout):
++                self.assertTrue(telemetry.is_file())
++                return benchmark.returncode
++
++            benchmark.wait.side_effect = stop_benchmark
++            disabled = {"state":"disabled", "ops":None}
++            with (
++                patch.multiple(run_pipeline, ROOT=root, SHARED_MEMORY=shared_memory, SCHEDSTATS=schedstats,
++                               PINS=(), capture_source=Mock(), state=Mock(return_value=disabled)),
++                patch.dict(run_pipeline.os.environ, clear=True),
++                patch.object(run_pipeline.os, "sched_setaffinity"),
++                patch.object(run_pipeline.signal, "signal"),
++                patch.object(run_pipeline.subprocess, "Popen", side_effect=launch),
++            ):
++                result = run_pipeline.run(args)
++
++            self.assertEqual(result["error"], "KeyboardInterrupt: startup interrupted")
++            benchmark.send_signal.assert_called_once_with(signal.SIGINT)
++            self.assertEqual(result["cleanup_errors"], [])
++            self.assertFalse(telemetry.parent.exists())
++            self.assertEqual((args.output/"state.jsonl").read_bytes(), b"")
++            self.assertEqual((args.output/"manifest.csv").read_bytes(), manifest.read_bytes())
++
++
+ class ValidationEvidenceTests(unittest.TestCase):
+     def test_source_fallback_counts_early_response_without_tolerating_stale_due_weights(self):
+         fault = 1_000_000_000
+diff --git a/scripts/test_weight_analysis.py b/scripts/test_weight_analysis.py
+index 49ad3ad6..a2f31755 100644
+--- a/scripts/test_weight_analysis.py
++++ b/scripts/test_weight_analysis.py
+@@ -6,11 +6,15 @@ at a time in a temporary copy; never modify archived evidence.
+ import csv
+ import json
+ from pathlib import Path
++import subprocess
++import sys
+ import tarfile
+ import tempfile
+ import unittest
++from unittest.mock import patch
+ 
+ from analyze_weight_step import analyze_trial, interpolate
++from weight_step import validation_lock
+ 
+ FIXTURE = Path(__file__).parent/'fixtures/weight-step-trial-01.tar.gz'
+ INPUTS = ('publications.csv','kernel.csv','cpu_samples.csv','phases.csv',
+@@ -21,7 +25,9 @@ class AnalysisTests(unittest.TestCase):
+     def setUp(self):
+         temp = tempfile.TemporaryDirectory()
+         self.addCleanup(temp.cleanup)
+-        self.trial = Path(temp.name)
++        self.root = Path(temp.name)
++        self.trial = self.root/'trial-01'
++        self.trial.mkdir()
+         with tarfile.open(FIXTURE, 'r:gz') as archive:
+             for name in INPUTS:
+                 with archive.extractfile(name) as stream:
+@@ -36,7 +42,7 @@ class AnalysisTests(unittest.TestCase):
+             with self.assertRaises(ValueError):
+                 interpolate(points,t)
+ 
+-    def mutate(self, file, change):
++    def edit_rows(self, file, change):
+         path = self.trial/file
+         with path.open() as f:
+             reader = csv.DictReader(f)
+@@ -46,12 +52,23 @@ class AnalysisTests(unittest.TestCase):
+             writer = csv.DictWriter(f,fieldnames=fields)
+             writer.writeheader()
+             writer.writerows(rows)
++
++    def mutate(self, file, change):
++        self.edit_rows(file, change)
+         return analyze_trial(self.trial,'steps',1)
+ 
+     def test_saved_trace_passes(self):
+         result = analyze_trial(self.trial,'steps',1)
+         self.assertTrue(result['passed'],json.dumps(result['violations']))
+ 
++    def test_samples_must_belong_to_the_registered_stage(self):
++        def change(rows):
++            one_worker = rows[0]['tid']
++            for sample in rows:
++                sample['tid'] = one_worker
++        with self.assertRaisesRegex(ValueError, 'CPU sample TID .* is not registered for stage'):
++            self.mutate('cpu_samples.csv',change)
++
+     def test_mixed_publication_is_rejected(self):
+         def change(rows):
+             e = next(r for r in rows if r['reason']=='0')
+@@ -77,6 +94,78 @@ class AnalysisTests(unittest.TestCase):
+         self.assertFalse(result['passed'])
+         self.assertIn('incomplete_phase_sequence',result['violations'])
+ 
++    def test_equal_recovery_cannot_reuse_the_opening_interval(self):
++        def repeat_baseline(rows):
++            opening = next(row for row in rows if row['phase'] == 'equal_before')
++            recovery = next(row for row in rows if row['phase'] == 'equal_after')
++            recovery.update(start_ns=opening['start_ns'], end_ns=opening['end_ns'])
++
++        result = self.mutate('phases.csv', repeat_baseline)
++        self.assertFalse(result['passed'])
++        self.assertIn('phase_time_order', result['violations'])
++        self.assertNotIn('equal_after', [row['phase'] for row in result['phases']])
++
++    def test_equal_recovery_requires_prescribed_weights_even_when_readbacks_agree(self):
++        weights = {'w_a':'1001', 'w_b':'999', 'w_c':'1000'}
++        readback = {key.replace('w_', 'readback_'):value for key, value in weights.items()}
++        changed_epochs = set()
++
++        def change_publications(rows):
++            for row in rows:
++                if row['phase'] == 'equal_after':
++                    row.update(weights, **readback)
++                    changed_epochs.add(row['epoch'])
++
++        def change_kernel_reads(rows):
++            for row in rows:
++                if row['epoch'] in changed_epochs:
++                    row.update(weights)
++                    row['effective_weight'] = weights['w_'+'abc'[int(row['stage'])]]
++
++        self.edit_rows('publications.csv', change_publications)
++        self.edit_rows('kernel.csv', change_kernel_reads)
++        result = self.mutate('phases.csv', lambda rows: next(
++            row for row in rows if row['phase'] == 'equal_after').update(weights))
++        self.assertFalse(result['passed'])
++        self.assertEqual(result['violations'], {'wrong_phase_weights':1})
++
++    def test_short_steps_do_not_count_as_four_settled_seconds(self):
++        def shorten(rows):
++            for row in rows:
++                if row['phase'] != 'expiry':
++                    row['end_ns'] = str(int(row['start_ns']) + 2_000_000_000)
++
++        result = self.mutate('phases.csv', shorten)
++        self.assertFalse(result['passed'])
++        self.assertEqual(result['violations']['short_step_phase'], 4)
++        self.assertTrue(all('shares' not in phase for phase in result['phases']))
++
++    def test_cli_rejects_partial_suite_before_plotting(self):
++        (self.root/'protocol.json').write_text(json.dumps({'suite': 'steps', 'repetitions': 3, 'worker_cpu': 1}))
++        plot = self.root/'shares.png'
++        script = Path(__file__).with_name('analyze_weight_step.py')
++        command = [sys.executable, str(script), str(self.root), '--plot', str(plot)]
++        for trials_present in (1, 0):
++            with self.subTest(trials_present=trials_present):
++                result = subprocess.run(command, capture_output=True, text=True, check=False)
++                self.assertNotEqual(result.returncode, 0)
++                self.assertIn('requires these trial directories', result.stderr)
++                self.assertFalse(plot.exists())
++            if trials_present:
++                self.trial.rename(self.root/'saved-trial')
++
++
++class ValidationLockTests(unittest.TestCase):
++    def test_attach_and_userspace_runs_share_a_lock_in_both_directions(self):
++        with tempfile.TemporaryDirectory() as directory:
++            root = Path(directory)
++            with patch.multiple('weight_step', SCHEDULER_LOCK=root/'attach.lock', USERSPACE_LOCK_DIR=root):
++                for first_attaches in (False, True):
++                    with self.subTest(first_attaches=first_attaches), validation_lock(attach=first_attaches):
++                        with self.assertRaisesRegex(BlockingIOError, 'bpos-userspace-validation'):
++                            with validation_lock(attach=not first_attaches):
++                                self.fail('second run entered while the first held the CPU lock')
++
+ 
+ if __name__ == '__main__':
+     unittest.main()
+diff --git a/scripts/validate_pipeline.py b/scripts/validate_pipeline.py
+index bd1dbbc0..7d3257d6 100644
+--- a/scripts/validate_pipeline.py
++++ b/scripts/validate_pipeline.py
+@@ -37,7 +37,7 @@ import uuid
+ 
+ from analyze_pipeline import ARRIVAL_FIELDS, analyze
+ from weight_step import validation_lock
+-from workload_manifest import generate, write_manifest, load_manifest, read_integer_csv
++from workload_manifest import MAX_OPS_PER_MS, generate, write_manifest, load_manifest, read_integer_csv
+ 
+ ROOT = Path(__file__).resolve().parent.parent
+ BENCHMARK = ROOT / "target/release/bpos-benchmark"
+@@ -624,7 +624,7 @@ def main():
+     selected = args.cases.split(',') if args.cases else list(required)
+     if not selected or len(set(selected))!=len(selected) or any(name not in required for name in selected):
+         parser.error("invalid or duplicate selected case")
+-    if args.timeout_seconds<5 or args.phase_seconds<1.5 or args.ops_per_ms<=0 or args.ops_per_ms>100_000_000:
++    if args.timeout_seconds<5 or args.phase_seconds<1.5 or not 1<=args.ops_per_ms<=MAX_OPS_PER_MS:
+         parser.error("invalid timeout, phase duration, or operation count")
+     allowed = os.sched_getaffinity(0)
+     if args.worker_cpu==args.control_cpu or not {args.worker_cpu,args.control_cpu}<=allowed:
+diff --git a/scripts/weight_step.py b/scripts/weight_step.py
+index 1f132dc1..6cc82aa6 100644
+--- a/scripts/weight_step.py
++++ b/scripts/weight_step.py
+@@ -18,7 +18,7 @@ import tarfile
+ import time
+ import traceback
+ 
+-from analyze_weight_step import analyze_trial
++from analyze_weight_step import REPETITIONS, analyze_trial
+ 
+ ROOT = Path(__file__).resolve().parent.parent
+ PINS = [Path('/sys/fs/bpf') / name for name in ('bpos_stage_weights', 'bpos_stage_tids')]
+@@ -175,7 +175,7 @@ def trial(out, args):
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('--output', type=Path, required=True)
+-    parser.add_argument('--suite', choices=['publication', 'steps'], required=True)
++    parser.add_argument('--suite', choices=REPETITIONS, required=True)
+     parser.add_argument('--worker-cpu', type=int, default=1)
+     parser.add_argument('--control-cpu', type=int, default=0)
+     parser.add_argument('--interrupt-after-ms', type=int, default=0,
+@@ -201,7 +201,7 @@ def run_suite(args):
+     out.mkdir(parents=True, exist_ok=False)
+     capture_source(out)
+     # Written before any trial. These thresholds are not tuned to observations.
+-    protocol = {'suite': args.suite, 'repetitions': 3 if args.suite == 'steps' else 1,
++    protocol = {'suite': args.suite, 'repetitions': REPETITIONS[args.suite],
+                 'phase_seconds': 5, 'settling_exclusion_seconds': 1,
+                 'share_tolerance_percentage_points': 5, 'sample_interval_ms': 20,
+                 'publication_interval_ms': 20, 'stress_publication_interval_us': 100,
