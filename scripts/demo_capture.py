@@ -149,7 +149,7 @@ def render(frame, facts, elapsed, process_status, final=None, error=None, width=
         lines += [f"Actual result: runner_pass={final.get('runner_passed')} integration_pass={final.get('integration_passed')} full_gate={final.get('full_integration_verified')}",
                   f"Completion={final.get('completion_status')} cleanup={final.get('runner_cleanup_passed')} runner_exit={final.get('runner_exit_code')}"]
     else:
-        lines += ["Completion/cleanup: waiting for final receipts; no result inferred from live weights.", ""]
+        lines += ["Waiting for completion and cleanup results.", ""]
     if error:
         lines.append("Failure retained: "+str(error))
     return "\x1b[2J\x1b[H"+"\r\n".join(safe(line)[:max(1,width-1)] for line in lines)+"\r\n"

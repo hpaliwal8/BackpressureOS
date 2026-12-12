@@ -32,7 +32,7 @@ There’s `bpos`. See the sevens next to A, B and C? Linux has put all three wor
 
 ### 2:25–3:20 · Show what finished
 
-*Keep the terminal visible through the final screen. Point to `Completion=complete`, `full_gate=True` and `cleanup=True`. Run the short results command below and leave its output visible. Read the values shown in your own run.*
+*Keep the terminal visible through the final screen. When you see `Demo passed.`, point to `Completion=complete`, `full_gate=True` and `cleanup=True`. Run the short results command below and leave its output visible. Read the values shown in your own run.*
 
 The workload has finished and cleanup passed. Linux has detached our scheduler. Let’s check what reached the end. We sent 1,500 requests, and all 1,500 made it through C. This last line tells us the kernel recorded the weights it used while the workers ran.
 
@@ -42,7 +42,7 @@ So we started with three workers sharing a core, moved the expensive part of the
 
 ### Set up the terminal before recording
 
-Open a terminal on the Ubuntu VM as your usual user. Run these commands before you start Zoom recording. The last command shows one real request from the start of each five-second phase. Leave those rows visible. The terminal labels its own saved copy a rehearsal. Zoom records your live screen and narration for the submission.
+Open a terminal on the Ubuntu VM as your usual user. Run these commands before you start recording in Zoom. The last command shows one real request from the start of each five-second phase. Leave those rows visible.
 
 ```bash
 cd /home/vboxuser/BackpressureOS
@@ -50,7 +50,7 @@ demo_dir=$(mktemp -d "$PWD/results/demo/talk-XXXXXXXX")
 awk -F, 'NR == 1 || $2 != last { print } { last = $2 }' results/demo/demo-manifest-001.csv | column -t -s,
 ```
 
-Paste the launch command into that terminal. Press Enter at the **Run it on camera** cue. For every rehearsal, repeat the `mktemp` line to get a fresh output directory.
+Paste the launch command into that terminal. Press Enter at the **Run it on camera** cue. For each new take, repeat the `mktemp` line to get a fresh output directory.
 
 ```bash
 python3 scripts/demo_capture.py --manifest results/demo/demo-manifest-001.csv --output "$demo_dir/live"
