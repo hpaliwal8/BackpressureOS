@@ -1,0 +1,17 @@
+\paragraph{How often did the scheduler have a choice?}
+At 40 requests/s, a new request was due every 25 ms on average. A request typically finished well before the next one arrived. Under Full, two or more requests were outstanding for just 0.57\% of the time from the first scheduled arrival to the last completion. The observer, sampling every 20 ms, estimated that at least two workers were runnable 0.61\% of the time (Table~\ref{tab:diagnostics}). The first number comes from request timestamps. The second estimates thread states and can miss short waits. Most of the time, there was only one useful choice.
+
+At 105/s, two or more workers were runnable for 15.02\% of sampled time. Full finished 104.79 requests/s, close to the offered rate, yet its mean latency rose to 27 ms and its mean run-level 99th percentile reached 120 ms. Throughput alone would hide those delays (Fig.~\ref{fig:cdf}). This was also the load where our pilot called for more pairs than we could run.
+
+\paragraph{Where did the time go under overload?}
+At 160/s, Full used 8.787 ms of worker CPU time per completed request. At that cost, one fully occupied CPU can finish roughly $1000/8.787\approx114$ requests/s. We measured 113.81/s. Even with a different division of CPU time, the workers would have needed to reduce the cost to 6.25 ms per request to keep up.
+
+B's queue was full for an estimated 3.55\% of the time under Full, compared with 41.89\% under Frozen. But A's queue was full for 97.83\% of the time under Full. Once that queue fills, the producer waits, and more requests fall due on the original schedule. The controller sees the eight waiting places in A's queue. It cannot see how many scheduled requests have yet to enter.
+
+To locate the delay, we split latency at the instant the producer put each request into A's queue (Table~\ref{tab:latency}). At 160/s, the average request took 3.70 seconds to finish. It spent 3.54 seconds waiting to enter. The remaining 156 ms covered all three queues and workers. The time before entry includes any delay in the producer itself. These timings explain how a queue can look better while the overall backlog grows. They cannot establish why Frozen had the lower mean score.
+
+\paragraph{Could the controller learn the new cost in time?}
+The distinction between a scheduled change and the work a thread sees matters most at 160/s. Under Full, the first request of a new phase took 3.62 seconds on average to reach A for processing. In 123 of 150 windows, A had yet to start that request when scoring ended. By comparison, the mean time from a healthy observation to the end of a weight update was 10.4 ms. Until the new work arrived, the controller could only respond to the existing queues and previous costs. The controller can learn a new cost only after a worker finishes a computation from the new phase. Our score measures the backlog over that period. It cannot tell us how fast the controller adapts once it sees the change.
+
+\paragraph{What did the controller cost?}
+At 40, 105 and 160 requests/s, the controller used an average of 98, 98 and 147 ms of CPU time per Full run. The observer used 86, 85 and 120 ms. Updating and reading back the weights took 4.2 to 4.7~$\mu$s on average across loads. Both threads used a separate virtual CPU. Measuring total overhead would require a comparison with the instrumentation removed.

@@ -1,0 +1,176 @@
+\documentclass[letterpaper,twocolumn,10pt]{article}
+\usepackage{hyperref}
+\usepackage{iftex}
+\ifXeTeX
+\makeatletter\@namedef{ver@breakurl.sty}{}\makeatother
+\fi
+\usepackage{usenix2019_v3}
+\microtypesetup{spacing=false,kerning=false}
+\usepackage{amsmath,graphicx,booktabs}
+\hypersetup{hidelinks,pdftitle={BackpressureOS: Adaptive Pipeline Scheduling},pdfauthor={Hitansh Paliwal}}
+\pagestyle{plain}
+\input{study-values}
+\input{paired-rows}
+\input{diagnostic-rows}
+
+\begin{document}
+\date{}
+\title{\Large\bf BackpressureOS: Adaptive Pipeline Scheduling}
+\author{{\rm Hitansh Paliwal}\\CSE 506 Operating Systems}
+\maketitle
+\noindent\textbf{Zoom recording.} Link pending.
+
+\begin{abstract}
+Suppose three workers share one CPU. When the middle worker falls behind, will giving it more CPU time get requests through the pipeline sooner? BackpressureOS uses the CPU time each worker spends on a request and the lengths of neighboring queues to set Linux scheduling weights. In three confirmation trials with continuously busy workers, measured CPU shares came within 0.036 percentage points of their targets. \abstractFinding{}
+\end{abstract}
+
+\section{Introduction}
+Each request in our pipeline passes through three Linux threads, A, B and C, in that order. Suppose B takes twice as long as A to process a request. With equal CPU time, A can produce work faster than B can finish it. Eventually B's queue fills and A has to wait.
+
+Linux already runs other threads when A blocks. The interesting choice comes earlier, while both A and B can still run. Should A start another request, or should B move a waiting request closer to completion? If C's queue is also full, C may be the only worker that can make room for the others.
+
+We built a controller that makes this choice by adjusting the workers' weights, a Linux scheduler that applies those weights, and a benchmark that replays the same requests under different policies. We first checked whether changing the weights actually moved CPU time between workers. We then asked whether the change helped requests finish sooner when the most expensive stage moved.
+
+\section{Background}
+Linux's \texttt{scx\_simple} scheduler tracks how much CPU time a task has received, adjusted for its weight~\cite{simple}. This adjusted total is called virtual time. A task with twice the weight accumulates virtual time half as fast, so it can run longer before another task gets a turn.
+
+Classical backpressure scheduling uses the difference between neighboring queue lengths to decide where to serve work~\cite{backpressure}. We borrow that idea to adjust the weights of three threads on one CPU. The original stability guarantee applies to a particular network model. Here we measure how much work remains unfinished after a workload change.
+
+\section{Design and implementation}
+\paragraph{How much work does a request take?}
+A worker measures CPU time around its computation using its own thread clock. Every 20 ms, the controller divides the increase in computation time by the number of computations the worker finished since the last reading. If B spends 40 ms on ten requests and A spends 20 ms on ten, B needs twice as much CPU time to keep pace. Time asleep on a queue contributes nothing to this estimate.
+
+\paragraph{Where is work waiting?}
+If six requests are waiting at B, giving B more CPU time helps only if it can pass the work along. We compare B's queue with C's to see how much room there is downstream.
+
+At stage $i$, let $q_i$ count the requests in a queue with $K$ places. Set $h_i$ to one if the worker holds a request and zero otherwise. Dividing by $K+1$ includes the request in service. With smoothed cost $\hat c_i$, we compute for stages $i=0,1,2$
+\begin{align}
+x_i &= (q_i+h_i)/(K+1), \qquad x_3=0,\\
+s_i &= \hat c_i\,\operatorname{clip}(1+x_i-x_{i+1},0.5,2),\\
+p_i &= 0.05+0.85\,s_i/\textstyle\sum_j s_j.
+\end{align}
+Here $x_i$ measures how full the stage is. The score $s_i$ rises when its own queue grows and falls when the next queue fills. C has no downstream queue. Clipping limits the correction to between half and twice the measured cost.
+
+Each stage gets a 5\% floor in the target $p_i$. The remaining 85\% follows the scores. For example, if the queue multipliers are all one and the costs are $1,1,2$, C's target is $5\%+85\%\times 2/4=47.5\%$. A worker can use its share only while runnable. If A is the only runnable worker, it can use the whole CPU.
+
+The controller starts with equal weights until it has a cost estimate for every stage. It keeps the last estimate when an idle worker finishes no new requests. It smooths costs and weights separately, each with a 100 ms exponential time constant, then rounds the weights to integers that sum to 3,000. Smoothing reduces the effect of a single noisy sample at the expense of a slower response to a sudden change.
+
+\paragraph{How Linux applies a weight.}
+Only the three workers join our BPF scheduler through Linux \texttt{sched\_ext}~\cite{schedext}. For an interval with weight $w$, we add $\Delta\mathit{CPU}\times1000/w$ to the worker's virtual time. The scheduler requests a 1 ms slice. It uses the kernel's execution counter to charge the CPU time actually consumed. If Linux records a final increment after a worker blocks, we charge that increment at the old weight when the worker resumes.
+
+At the end of a slice, a worker can continue if its updated virtual time is earlier than the first waiting worker's, or if nobody else is waiting. We read the weight again when renewing the slice, so a running worker can pick up a change without a context switch.
+
+The controller writes all three weights, a sequence number and a timestamp together under one lock in a BPF map. Each kernel read sees a complete update. The scheduler uses equal weights if the entry is missing, invalid or older than 250 ms. The controller also falls back to equal weights when its input is stale. A fresh write to the map can otherwise hide an old observation.
+
+\section{Evaluation}
+\subsection{Can we control CPU time?}
+We first checked the Linux, BPF and Linux nice configurations on the guest that ran the experiment. In twelve tests of weight publication, we recorded 25,919 writes and 6,099 kernel events. We checked that reads saw complete weight vectors during rapid updates and that invalid or expired weights triggered the fallback. We also traced a pipeline run to confirm that the kernel used the published weights. We disabled this kernel tracing for the performance comparisons.
+
+We then kept all three workers busy on one CPU. We gave them equal weights, doubled A's weight relative to its peers, moved that advantage to B, then restored equal weights. Each setting lasted five seconds. We used thread CPU clocks to measure shares over the last four seconds. We required the workers to use at least 80\% of one CPU together and each share to fall within five percentage points of its target.
+
+Seven of nine trials passed. Two early trials had gaps in the CPU samples too long to verify the shares reliably. We retained both traces~\cite{study}. All three trials in the final series passed. In the first, B received 50.007\% of worker CPU time when its target was 50\%. The largest error across the final series was 0.036 percentage points. Individual turns lasted longer than the requested slice. When a 1 ms slice expired and Linux switched workers, median CPU time was about 2 ms in each of the twelve intervals.
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+First minus second & 40 requests/s & 105 requests/s & 160 requests/s\\
+\midrule
+\pairedrows
+\bottomrule
+\end{tabular}
+\caption{Differences in time spent unfinished (request-ms). Each cell gives the mean paired difference and its unadjusted 95\% bootstrap interval across 30 matched schedules. Negative values favor the first policy. Divide by 1,500 to get the difference in the average number of unfinished requests.}
+\label{tab:paired}
+\end{table*}
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{lrrrrr}
+\toprule
+Offered/s & Completed/s & Worker CPU ms/request & $\geq 2$ runnable (\%) & A started late & C started late\\
+\midrule
+\diagnosticrows
+\bottomrule
+\end{tabular}
+\caption{Full policy, 30 runs per load. We average throughput, total worker CPU time per completion and the fraction of time with at least two runnable workers. Each sample represents the time until the next one. The last columns count windows that closed before A or C started the first request of the new phase.}
+\label{tab:diagnostics}
+\end{table*}
+
+\subsection{Do requests finish sooner?}
+\paragraph{Setup and workload.}
+We used an ARM64 VirtualBox guest with six virtual CPUs running Linux \path{7.0.0-48-generic}. The workers shared CPU 1. The producer, observer and controller ran on CPU 0. Each queue could hold eight waiting requests.
+
+The benchmark scheduled arrivals for 18 seconds and then let the pipeline drain. Each request required 3.6 million loop iterations. Every three seconds we changed how the work was split across A, B and C for new requests. The split cycled through $(2,3,4)$, $(4,2,3)$ and $(3,4,2)$ in units of 400,000 iterations. The heaviest stage was therefore C, A, B, C, A, then B. Requests already waiting kept their original work.
+
+We tested 40, 105 and 160 requests/s. The first request in each phase was due exactly at the boundary. For the others we varied the scheduled time by up to 10\% of the nominal spacing. If A's queue filled, the producer waited for space. We kept the original schedule so that this waiting would count toward latency.
+
+\paragraph{Seven policies.}
+Each workload ran once under each policy in random order. Five used our scheduler. \emph{Equal} gave each worker the same weight. \emph{Static} used fixed weights $(750,1000,1250)$. \emph{Cost} used measured CPU cost alone. \emph{Frozen} also measured cost but always multiplied C's score by 1.5. \emph{Full} used cost and live queue feedback. The other two used the standard Linux scheduler. \emph{Linux} ran the controller with updates disabled. \emph{Nice} translated the full controller's weights into discrete per-thread nice values. We kept observation and logging settings the same throughout.
+
+\paragraph{Choosing controls and sample size.}
+In 48 calibration runs we tried four settings each for Static and Frozen. For each family we chose the lowest mean score relative to its neutral setting, weighting each load and workload equally. We then ran a separate 18-run pilot. Three Full--Cost pairs per load gave a rough estimate of how many pairs would bring the 95\% interval's half-width within 10\% of the Cost mean. At 105 requests/s the estimate was 62 pairs. Our budget capped the study at 30 pairs per load, so the middle load could fall short of that precision.
+
+At each load we replayed 30 fresh schedules under seven policies. All 630 runs and 1,152,900 requests finished. We verified workload matches, completion logs and scheduler cleanup. We excluded a separate interrupted campaign in full.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/latency-cdfs.pdf}
+\caption{Share of requests completed by each time after scheduled arrival. Each curve averages 30 runs at one load. All panels use the same logarithmic scale. Within 100 ms, Full completed 99.9\%, 95.1\% and 1.1\% of requests at the three increasing loads, respectively.}
+\label{fig:cdf}
+\end{figure*}
+
+\paragraph{What the score measures.}
+For 1.5 seconds after each scheduled change, we count how many requests are unfinished and for how long. Ten requests outstanding for 100 ms contribute 1,000 request-ms. A request counts from its intended arrival $a_j$ until C finishes computing at $d_j$. If the window starts at $t$ and lasts $W$, the score is
+\begin{equation}
+A(t)=\sum_j \big[\min(d_j,t+W)-\max(a_j,t)\big]_+ .
+\end{equation}
+Only time inside the window counts. This includes requests left over from a previous phase and requests still waiting to enter the first queue. Dividing by 1,500 ms gives the average number of unfinished requests during the window. The score falls when fewer requests remain unfinished or when they finish sooner.
+
+We average the five window scores within each run. For a given load and pair of policies, we subtract the scores for each matched schedule. We report the mean of the 30 differences. To estimate uncertainty, we resample those differences with replacement 20,000 times and use the 2.5th and 97.5th percentiles of the resulting means. The 15 intervals are exploratory, with no adjustment for multiple comparisons.
+
+\paragraph{Other measures.}
+Throughput divides completions by the time from the first scheduled arrival to the last completion, including drain time. For latency, $d_j-a_j$, we report the per-run mean and 95th and 99th percentiles for Full (Table~\ref{tab:latency}) and distributions for all policies (Fig.~\ref{fig:cdf}).
+
+\subsection{Results}
+\input{performance}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{rrrrrr}
+\toprule
+Rate & Before & Inside & Mean & p95 & p99\\
+\midrule
+40  & 0.19 & 9.21 & 9.40 & 11.48 & 24.08\\
+105 & 8.04 & 19.01 & 27.04 & 82.35 & 119.64\\
+160 & 3541.76 & 156.49 & 3698.25 & 6991.30 & 7278.28\\
+\bottomrule
+\end{tabular}
+\caption{Latency under Full (ms) at each rate (requests/s). Before and Inside split the mean at entry to A's queue. We average each statistic over 30 runs. The two percentiles cover the full trip. Values are rounded independently.}
+\label{tab:latency}
+\end{table}
+
+\section{Discussion}
+\input{interpretation}
+
+\paragraph{Limits.}
+We tested a single synthetic pipeline with one shared worker CPU. The five changes made A and B the most expensive stage twice each and C once. Other phase orders, longer phases or several worker CPUs could change the result. Replaying the same schedule controls the work offered, and randomizing policy order reduces bias from time trends. Neither controls when the host runs the VM. We recorded guest load but lacked host load and CPU cap records, and had no physical Linux machine for comparison.
+
+\section{Conclusion and reproducibility}
+\conclusionFinding{}
+
+\paragraph{Reproducing the study.}
+Start with \path{REPRODUCE.md} in the study directory~\cite{study} of the \href{https://github.com/hpaliwal8/BackpressureOS}{\underline{BackpressureOS repository}} (access required). The study includes the four measured binaries, the workload plans and the exact source in \path{steps-confirmation/source.tar.gz}. We checked all 28 recorded source hashes against that archive. To build on a compatible guest, set \texttt{LINUX\_TREE} to a disposable matching kernel tree and run \texttt{make build bpf loader}. The guide covers a single live run and the full experiment.
+
+For an offline check, set \texttt{S} to the directory in Ref.~\cite{study}. From the repository root, use Python with Matplotlib and a fresh output directory.
+\begin{verbatim}
+python3 scripts/analyze_campaign.py \
+  --plan "$S/evaluation/plan.json" \
+  --output results/reproduced-analysis
+\end{verbatim}
+
+\paragraph{Credits.}
+The scheduler builds on Linux's \texttt{scx\_simple} (GPL-2.0). We added the pipeline controller, live weight updates, CPU accounting, replay benchmark and evaluation. ChatGPT/Codex assisted with implementation, debugging, analysis and writing.
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}
