@@ -1,4 +1,8 @@
-# Reproducing the current finite experiments
+# Reproducing the finite experiments
+
+For the results in the course report, use the verified study guide. It covers restoring the measured implementation, building the scheduler, running the live workload and reproducing the paired table from raw data. The offline replay matched the published CSV byte for byte. [Current reproduction guide](../results/vm-final-eval-20261211-tGsDKmev/REPRODUCE.md) · [Replay receipt](../results/vm-final-eval-20261211-tGsDKmev/reproduction/verification.json)
+
+## Archived development and recovery instructions
 
 This document describes the November 30 checkout and evidence. M0–M4 passed
 on the recorded ARM64 Ubuntu VM before a 17:29:43 UTC reboot. Recovery found
@@ -92,11 +96,13 @@ from checkpointed raw traces.
 
 Install the Linux build prerequisites described in the historical
 [kernel setup instructions](SCHED_EXT.md), including the matching kernel tree,
-Clang/LLVM BPF tools, libelf, libbpf, bpftool, and Rust. In this guest:
+Clang/LLVM BPF tools, libelf, libbpf, bpftool, and Rust. Set `LINUX_TREE`
+to a disposable source checkout matching the kernel reported by `uname -r`.
 
 ```bash
 cd /home/vboxuser/BackpressureOS
-export LINUX_TREE=/home/vboxuser/linux-7.0.0-43.43
+: "${LINUX_TREE:?Set LINUX_TREE to the matching Linux source checkout}"
+export LINUX_TREE
 make check-kernel
 make build bpf loader
 make test
@@ -344,8 +350,10 @@ checkpoint and verifies the raw input hashes before accepting recomputed
 metrics. Do not edit a frozen plan or replace a failed run to continue it.
 An explicit analysis-only amendment is a separate provenance record, not a
 silent overwrite or an exception that permits outcome-dependent exclusions.
-Preserved calibration-001 preflight failure and calibration-002 terminal-counter
-race are engineering history; calibration-003 is the current successful sample.
+Calibration-003 supplied the November study after the calibration-001
+preflight failure and the calibration-002 terminal-counter race. For a new
+pilot or evaluation, pass a four-phase selection for the same binaries to
+`--constants`. [Current build's selection](../results/eval-coverage-fixes-20261211-VdPUeuP8/calibration/selected-constants.json)
 
 ## Campaign analysis, figures, and report
 

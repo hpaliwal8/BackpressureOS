@@ -1,0 +1,100 @@
+{
+  "passed": true,
+  "mode": "static",
+  "error": null,
+  "commands": [
+    [
+      "/home/vboxuser/BackpressureOS/crates/bpos-loader/target/release/bpos-loader",
+      "/home/vboxuser/BackpressureOS/bpf/build/scx_bpos.bpf.o",
+      "--events",
+      "/home/vboxuser/BackpressureOS/results/scheduling-audit-20261211-M77vnr5v/favor-b/kernel.csv"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+      "--telemetry",
+      "/dev/shm/bpos-8r7j62ih/telemetry",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/scheduling-audit-20261211-M77vnr5v/favor-b/weights.csv",
+      "--mode",
+      "static",
+      "--backend",
+      "bpos",
+      "--control-cpu",
+      "0",
+      "--interval-ms",
+      "20",
+      "--observation-ttl-ms",
+      "250",
+      "--max-seconds",
+      "65",
+      "--static",
+      "500,2000,500",
+      "--frozen",
+      "1,1,1.5"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+      "--manifest",
+      "/home/vboxuser/BackpressureOS/results/scheduling-audit-20261211-M77vnr5v/favor-b/manifest.csv",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/scheduling-audit-20261211-M77vnr5v/favor-b/requests.csv",
+      "--telemetry",
+      "/dev/shm/bpos-8r7j62ih/telemetry",
+      "--capacity",
+      "8",
+      "--worker-cpus",
+      "1",
+      "--generator-cpu",
+      "0",
+      "--delay-ms",
+      "1500",
+      "--require-controller",
+      "--sched-ext"
+    ]
+  ],
+  "measurement_revision": 2,
+  "started_utc": "2026-12-11T03:52:05Z",
+  "before": {
+    "state": "disabled",
+    "ops": null
+  },
+  "schedstats_before": "0",
+  "proc_stat_before": "cpu  1476605 35248 148745 17000618 22503 0 95505 0 0 0\ncpu0 58155 31 51979 2988958 4316 0 85284 0 0 0\ncpu1 1285770 33049 28085 1776771 2686 0 1703 0 0 0\ncpu2 30459 111 16997 3020518 4155 0 3587 0 0 0\ncpu3 31164 0 17752 3073414 4452 0 3298 0 0 0\ncpu4 41486 76 17514 3063956 4325 0 1001 0 0 0\ncpu5 29571 1979 16416 3076998 2566 0 630 0 0 0\nintr 85451364 0 526653 17954463 0 0 0 103327 0 0 0 65599931 0 0 668302 658 0 0 598031 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 56014713\nbtime 1796929623\nprocesses 89219\nprocs_running 2\nprocs_blocked 0\nsoftirq 41089624 6 31658747 2285 899969 8035 0 7885 6243479 0 2269218\n",
+  "manifest_sha256": "d936bc27990cbc5175f36689e616ed952224e04cbfe60267be44279d4e8b52f3",
+  "configuration": {
+    "manifest": "/home/vboxuser/BackpressureOS/results/scheduling-audit-20261211-M77vnr5v/two-workers.csv",
+    "output": "/home/vboxuser/BackpressureOS/results/scheduling-audit-20261211-M77vnr5v/favor-b",
+    "mode": "static",
+    "capacity": 8,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "timeout": 60,
+    "static": "500,2000,500",
+    "frozen": "1,1,1.5",
+    "diagnostics": true,
+    "observer_read_under_lock": false,
+    "profile_bpf": false,
+    "kill_controller_after_ms": 0
+  },
+  "schedstats_during": "0",
+  "observation_end_ns": 31518086931966,
+  "during": {
+    "state": "enabled",
+    "ops": "bpos"
+  },
+  "cleanup_errors": [],
+  "forced_benchmark_kill": false,
+  "benchmark_exit": 0,
+  "forced_controller_kill": false,
+  "controller_exit": 0,
+  "forced_loader_kill": false,
+  "loader_exit": 0,
+  "schedstats_after": "0",
+  "after": {
+    "state": "disabled",
+    "ops": null
+  },
+  "proc_stat_after": "cpu  1477779 35248 148877 17008704 22511 0 95639 0 0 0\ncpu0 58175 31 52008 2990458 4316 0 85412 0 0 0\ncpu1 1286860 33049 28115 1777227 2688 0 1704 0 0 0\ncpu2 30470 111 17014 3022037 4155 0 3589 0 0 0\ncpu3 31184 0 17770 3074947 4453 0 3300 0 0 0\ncpu4 41495 76 17533 3065503 4327 0 1002 0 0 0\ncpu5 29593 1979 16434 3078529 2569 0 630 0 0 0\nintr 85507889 0 526774 17967217 0 0 0 106540 0 0 0 65639896 0 0 668509 658 0 0 598295 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 56044789\nbtime 1796929623\nprocesses 89350\nprocs_running 2\nprocs_blocked 0\nsoftirq 41116869 6 31674883 2291 900291 8072 0 7885 6251783 0 2271658\n",
+  "remaining_pins": [],
+  "cleanup_passed": true
+}

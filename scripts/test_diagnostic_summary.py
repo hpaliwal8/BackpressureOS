@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from analyze_integration import analyze_run
 from summarize_diagnostics import (IDENTITY, MODES, REGIMES, aggregate, digest,
-                                   export, extra_dwell, require_complete, summarize_run)
+                                   export, extra_dwell, require_complete, stage_cohort_lags, summarize_run)
 from test_integration_analysis import fixture, read_rows, write_csv
 
 
@@ -58,13 +58,17 @@ class DiagnosticTests(unittest.TestCase):
             def update(rows):
                 for r in rows:
                     observed=int(r['observed_mono_ns'])
+                    extra_ms = (int(r['update_begin_ns']) - int(r['time_ns'])) / 1e6
                     r['time_ns']=r['update_begin_ns']
                     r['observation_age_ms']=str((int(r['time_ns'])-observed)/1e6)
                     for stage in 'abc':
                         if r['sample_age_'+stage+'_ms'] != 'NaN':
-                            r['sample_age_'+stage+'_ms'] = r['observation_age_ms']
+                            r['sample_age_'+stage+'_ms'] = str(float(r['sample_age_'+stage+'_ms']) + extra_ms)
                     if explicit:
                         r.update(tick_start_ns=str(observed-500),map_publish_begin_ns='',map_publish_end_ns='')
+                    else:
+                        for field in ('tick_start_ns','estimator_ns','map_publish_begin_ns','map_publish_end_ns'):
+                            del r[field]
             with self.subTest(explicit=explicit), tempfile.TemporaryDirectory() as directory:
                 run,record=trace_record(directory,'linux',update)
                 row,_,_=summarize_run(record,run,8,2)
@@ -107,20 +111,34 @@ class DiagnosticTests(unittest.TestCase):
                 run,record=trace_record(directory,mode)
                 row,lags,hashes=summarize_run(record,run,8,2)
                 self.assertEqual(row['completed_requests'],2)
-                self.assertEqual(row['work_interval_s'],1.5)
+                self.assertEqual(row['work_interval_s'],1.1)
                 self.assertEqual(row['healthy_control_ticks'],2)
                 self.assertEqual(row['observation_to_tick_mean_ms'],1)
                 self.assertAlmostEqual(row['observation_to_backend_end_mean_ms'],1.003)
                 self.assertEqual(row['tick_to_backend_begin_mean_us'],1)
-                self.assertEqual(row['two_or_more_runnable_fraction'],1)
+                self.assertEqual(row['sampled_two_or_more_runnable_fraction'],1)
+                self.assertEqual(row['two_or_more_unfinished_fraction'],0)
+                self.assertEqual(row['two_or_more_unfinished_s'],0)
                 self.assertEqual(row['stage_a_cpu_us_per_completed_request'],20000)
                 self.assertEqual(row['stage_a_runnable_delay_us_per_completed_request'],1500)
                 self.assertEqual(row['stage_a_transition_cohort_lag_mean_ms'],100)
+                self.assertEqual(row['transition_window_count'],1)
+                self.assertEqual(row['stage_a_windows_without_stage_start'],0)
+                self.assertEqual(row['stage_a_mean_window_time_after_stage_start_ms'],1400)
                 self.assertEqual(row['stage_a_output_path_sleep_s'],0)
                 self.assertIsNone(row['observer_cpu_ms'])
                 self.assertEqual(len(lags),6)
                 self.assertEqual({lag['lag_ms'] for lag in lags},{100})
                 self.assertEqual(hashes['integration.json'],digest(run/'integration.json'))
+
+    def test_cohort_start_at_the_end_has_no_exposure_and_initial_is_unscored(self):
+        offered={i:{'id':i,'intended_ns':100*i} for i in range(5)}
+        starts=(0, 100, 249, 350, 455)
+        events=[dict(phase=i, id=i, stage=0, observed_ns=s) for i,s in enumerate(starts)]
+        ends={i:100*i+50 for i in range(1,5)}
+        lags=stage_cohort_lags({}, 0, events, offered, {i:s+1 for i,s in enumerate(starts)}, ends)
+        self.assertEqual([r['stage_started_in_window'] for r in lags], [None,True,True,False,False])
+        self.assertEqual([r['window_time_after_stage_start_ns'] for r in lags], [None,50,1,0,0])
 
     def test_sampled_dwell_is_clipped_and_output_path_is_not_exact_blocking(self):
         observations=[]

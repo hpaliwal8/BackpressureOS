@@ -1,0 +1,30 @@
+--- benchmark.rs
++++ broadcast.rs
+@@ -221,6 +221,8 @@
+     closed: [bool; 3],
+     snapshot: Snapshot,
+ }
++static POP_WAITS: [AtomicU64;3] = [const { AtomicU64::new(0) }; 3];
++static EMPTY_WAKE: [AtomicU64;3] = [const { AtomicU64::new(0) }; 3];
+ struct Pipeline {
+     state: Mutex<State>,
+     changed: Condvar,
+@@ -258,6 +260,10 @@
+         s.snapshot.worker_state[stage] = 1;
+         while s.queues[stage].is_empty() && !s.closed[stage] {
+             s = self.changed.wait(s).unwrap();
++            POP_WAITS[stage].fetch_add(1, Ordering::Relaxed);
++            if s.queues[stage].is_empty() && !s.closed[stage] {
++                EMPTY_WAKE[stage].fetch_add(1, Ordering::Relaxed);
++            }
+         }
+         let job = s.queues[stage].pop_front()?;
+         s.snapshot.queued[stage] = s.queues[stage].len() as u32;
+@@ -734,6 +740,7 @@
+     }
+     // Keep fresh terminal observations available until the controller has reset
+     // its backend and flushed its receipt, with a finite standalone/fault limit.
++    eprintln!("input_wait_returns={:?} empty_open_returns={:?}", POP_WAITS.each_ref().map(|a|a.load(Ordering::Relaxed)), EMPTY_WAKE.each_ref().map(|a|a.load(Ordering::Relaxed)));
+     let ack_timeout_ms = if c.require_controller {
+         c.observer_ms + MAX_CONTROLLER_INTERVAL_MS + TERMINAL_ACK_GRACE_MS
+     } else {

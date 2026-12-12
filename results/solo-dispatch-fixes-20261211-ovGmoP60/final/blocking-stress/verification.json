@@ -1,0 +1,100 @@
+{
+  "passed": true,
+  "mode": "full",
+  "error": null,
+  "commands": [
+    [
+      "/home/vboxuser/BackpressureOS/crates/bpos-loader/target/release/bpos-loader",
+      "/home/vboxuser/BackpressureOS/bpf/build/scx_bpos.bpf.o",
+      "--events",
+      "/home/vboxuser/BackpressureOS/results/solo-dispatch-fixes-20261211-ovGmoP60/final/blocking-stress/kernel.csv"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+      "--telemetry",
+      "/dev/shm/bpos-8tuv53hf/telemetry",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/solo-dispatch-fixes-20261211-ovGmoP60/final/blocking-stress/weights.csv",
+      "--mode",
+      "full",
+      "--backend",
+      "bpos",
+      "--control-cpu",
+      "0",
+      "--interval-ms",
+      "20",
+      "--observation-ttl-ms",
+      "250",
+      "--max-seconds",
+      "95",
+      "--static",
+      "1000,1000,1000",
+      "--frozen",
+      "1,1,1.5"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+      "--manifest",
+      "/home/vboxuser/BackpressureOS/results/solo-dispatch-fixes-20261211-ovGmoP60/final/blocking-stress/manifest.csv",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/solo-dispatch-fixes-20261211-ovGmoP60/final/blocking-stress/requests.csv",
+      "--telemetry",
+      "/dev/shm/bpos-8tuv53hf/telemetry",
+      "--capacity",
+      "8",
+      "--worker-cpus",
+      "1",
+      "--generator-cpu",
+      "0",
+      "--delay-ms",
+      "1500",
+      "--require-controller",
+      "--sched-ext"
+    ]
+  ],
+  "measurement_revision": 5,
+  "started_utc": "2026-12-11T05:00:48Z",
+  "before": {
+    "state": "disabled",
+    "ops": null
+  },
+  "schedstats_before": "0",
+  "proc_stat_before": "cpu  1573746 38516 168870 19326092 24319 0 106270 0 0 0\ncpu0 62979 31 55297 3387421 4576 0 94652 0 0 0\ncpu1 1357233 33049 30721 2112050 2939 0 2017 0 0 0\ncpu2 35173 111 20383 3415401 4344 0 4019 0 0 0\ncpu3 36673 0 21332 3473369 4737 0 3690 0 0 0\ncpu4 47587 3298 21394 3459551 4921 0 1151 0 0 0\ncpu5 34099 2025 19741 3478298 2801 0 738 0 0 0\nintr 93666617 0 537759 19372467 0 0 0 389463 0 0 0 71948501 0 0 738797 658 0 0 678973 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 59447714\nbtime 1796929623\nprocesses 99451\nprocs_running 1\nprocs_blocked 0\nsoftirq 46678224 6 35793718 2913 1019259 8577 0 8009 7244991 0 2600751\n",
+  "manifest_sha256": "c007921052a73a5d58cd0693b2b6fbafda8594f130451361d67f09cc57e5d7cb",
+  "configuration": {
+    "manifest": "/home/vboxuser/BackpressureOS/results/solo-dispatch-fixes-20261211-ovGmoP60/final/short-jobs.csv",
+    "output": "/home/vboxuser/BackpressureOS/results/solo-dispatch-fixes-20261211-ovGmoP60/final/blocking-stress",
+    "mode": "full",
+    "capacity": 8,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "timeout": 90,
+    "static": "1000,1000,1000",
+    "frozen": "1,1,1.5",
+    "diagnostics": true,
+    "observer_read_under_lock": false,
+    "profile_bpf": false,
+    "kill_controller_after_ms": 0
+  },
+  "schedstats_during": "0",
+  "observation_end_ns": 35647461153088,
+  "during": {
+    "state": "enabled",
+    "ops": "bpos"
+  },
+  "cleanup_errors": [],
+  "forced_benchmark_kill": false,
+  "benchmark_exit": 0,
+  "forced_controller_kill": false,
+  "controller_exit": 0,
+  "forced_loader_kill": false,
+  "loader_exit": 0,
+  "schedstats_after": "0",
+  "after": {
+    "state": "disabled",
+    "ops": null
+  },
+  "proc_stat_after": "cpu  1575813 38516 169103 19336867 24327 0 106779 0 0 0\ncpu0 63007 31 55343 3389455 4578 0 95098 0 0 0\ncpu1 1359131 33049 30812 2112288 2939 0 2019 0 0 0\ncpu2 35201 111 20402 3417518 4346 0 4022 0 0 0\ncpu3 36706 0 21351 3475510 4738 0 3744 0 0 0\ncpu4 47630 3298 21426 3461672 4921 0 1157 0 0 0\ncpu5 34136 2025 19767 3480420 2803 0 739 0 0 0\nintr 93876216 0 538406 19452954 0 0 0 418665 0 0 0 72046521 0 0 739068 658 0 0 679944 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 59651734\nbtime 1796929623\nprocesses 99533\nprocs_running 1\nprocs_blocked 0\nsoftirq 46725390 6 35815975 2917 1020832 8577 0 8009 7265935 0 2603139\n",
+  "remaining_pins": [],
+  "cleanup_passed": true
+}

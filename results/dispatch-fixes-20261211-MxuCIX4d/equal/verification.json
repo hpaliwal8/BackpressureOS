@@ -1,0 +1,100 @@
+{
+  "passed": true,
+  "mode": "static",
+  "error": null,
+  "commands": [
+    [
+      "/home/vboxuser/BackpressureOS/crates/bpos-loader/target/release/bpos-loader",
+      "/home/vboxuser/BackpressureOS/bpf/build/scx_bpos.bpf.o",
+      "--events",
+      "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/equal/kernel.csv"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+      "--telemetry",
+      "/dev/shm/bpos-ytxi4fce/telemetry",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/equal/weights.csv",
+      "--mode",
+      "static",
+      "--backend",
+      "bpos",
+      "--control-cpu",
+      "0",
+      "--interval-ms",
+      "20",
+      "--observation-ttl-ms",
+      "250",
+      "--max-seconds",
+      "65",
+      "--static",
+      "1000,1000,1000",
+      "--frozen",
+      "1,1,1.5"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+      "--manifest",
+      "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/equal/manifest.csv",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/equal/requests.csv",
+      "--telemetry",
+      "/dev/shm/bpos-ytxi4fce/telemetry",
+      "--capacity",
+      "8",
+      "--worker-cpus",
+      "1",
+      "--generator-cpu",
+      "0",
+      "--delay-ms",
+      "1500",
+      "--require-controller",
+      "--sched-ext"
+    ]
+  ],
+  "measurement_revision": 3,
+  "started_utc": "2026-12-11T04:10:06Z",
+  "before": {
+    "state": "disabled",
+    "ops": null
+  },
+  "schedstats_before": "0",
+  "proc_stat_before": "cpu  1491324 35248 153715 17623356 22952 0 96897 0 0 0\ncpu0 59141 31 52664 3094295 4364 0 86421 0 0 0\ncpu1 1294778 33049 28795 1874515 2752 0 1769 0 0 0\ncpu2 31595 111 18219 3123825 4192 0 3690 0 0 0\ncpu3 32167 0 18588 3179009 4515 0 3347 0 0 0\ncpu4 43332 76 18309 3168640 4503 0 1023 0 0 0\ncpu5 30309 1979 17138 3183069 2624 0 645 0 0 0\nintr 87226119 0 528412 18217534 0 0 0 132254 0 0 0 67048168 0 0 686463 658 0 0 612630 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 56640375\nbtime 1796929623\nprocesses 91144\nprocs_running 2\nprocs_blocked 0\nsoftirq 42443911 6 32741524 2405 919319 8089 0 7900 6434472 0 2330196\n",
+  "manifest_sha256": "d936bc27990cbc5175f36689e616ed952224e04cbfe60267be44279d4e8b52f3",
+  "configuration": {
+    "manifest": "/home/vboxuser/BackpressureOS/results/scheduling-audit-20261211-M77vnr5v/two-workers.csv",
+    "output": "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/equal",
+    "mode": "static",
+    "capacity": 8,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "timeout": 60,
+    "static": "1000,1000,1000",
+    "frozen": "1,1,1.5",
+    "diagnostics": true,
+    "observer_read_under_lock": false,
+    "profile_bpf": false,
+    "kill_controller_after_ms": 0
+  },
+  "schedstats_during": "0",
+  "observation_end_ns": 32598124167201,
+  "during": {
+    "state": "enabled",
+    "ops": "bpos"
+  },
+  "cleanup_errors": [],
+  "forced_benchmark_kill": false,
+  "benchmark_exit": 0,
+  "forced_controller_kill": false,
+  "controller_exit": 0,
+  "forced_loader_kill": false,
+  "loader_exit": 0,
+  "schedstats_after": "0",
+  "after": {
+    "state": "disabled",
+    "ops": null
+  },
+  "proc_stat_after": "cpu  1492388 35248 153870 17631140 22958 0 97066 0 0 0\ncpu0 59165 31 52714 3095725 4364 0 86580 0 0 0\ncpu1 1295750 33049 28815 1875032 2752 0 1771 0 0 0\ncpu2 31608 111 18239 3125273 4192 0 3691 0 0 0\ncpu3 32180 0 18614 3180471 4516 0 3353 0 0 0\ncpu4 43351 76 18325 3170112 4503 0 1023 0 0 0\ncpu5 30333 1979 17160 3184524 2628 0 645 0 0 0\nintr 87286202 0 528507 18232573 0 0 0 137073 0 0 0 67087842 0 0 686639 658 0 0 612911 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 56677298\nbtime 1796929623\nprocesses 91247\nprocs_running 2\nprocs_blocked 0\nsoftirq 42471083 6 32756938 2413 919666 8089 0 7900 6443388 0 2332683\n",
+  "remaining_pins": [],
+  "cleanup_passed": true
+}

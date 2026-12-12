@@ -29,6 +29,9 @@ import subprocess
 import sys
 import tarfile
 
+from analyze_pipeline import verify_metric_input_hashes
+from run_campaign import calibration_issue
+
 ROOT = Path(__file__).resolve().parent.parent
 REPORT_SOURCE = ROOT / 'output/final-report/source'
 CHUNK = 1024 * 1024
@@ -196,9 +199,7 @@ def verify_run(reader, directory, integration_path=None):
             and analysis.get('drained') is True, f'incomplete trace: {directory}')
     for name, expected in integration['input_sha256'].items():
         reader.check(child(directory, name), expected)
-    for key, name in [('manifest', 'manifest.csv'), ('arrivals', 'requests.arrivals.csv'),
-                      ('completions', 'requests.completions.csv')]:
-        reader.check(directory / name, analysis['input_sha256'][key])
+    verify_metric_input_hashes(directory, receipt, analysis['input_sha256'], reader.digest)
     return receipt, integration
 
 
@@ -211,6 +212,8 @@ def evaluation_gate(reader, directory):
     specs, records = plan['runs'], status.get('records', [])
     require(plan.get('schema') == 'bpos-campaign-v1' and plan.get('role') == 'evaluation'
             and plan.get('frozen_before_execution') is True, 'not a frozen evaluation plan')
+    issue = calibration_issue(plan.get('calibration_constants'), plan.get('binary_sha256'))
+    require(not issue, issue)
     require(len(specs) == 630 and status.get('complete') is True and not status.get('failed_run')
             and len(records) == 630, 'evaluation must have all 630 planned passing runs')
     ids = [s['id'] for s in specs]

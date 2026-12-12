@@ -507,10 +507,17 @@ def run_case(out,args,name,manifest,capacity):
         checks["learned_unequal_before_fault"] = any(health(r)=="healthy" and weights(r)!=[1000]*3 for r in all_control)
         for index,child in enumerate(case.benchmarks):
             csv_path = child["csv"]
-            result = analyze(manifest,csv_path.with_suffix(".arrivals.csv"),csv_path.with_suffix(".completions.csv"))
+            result = analyze(manifest,csv_path.with_suffix(".arrivals.csv"),csv_path.with_suffix(".completions.csv"),
+                             require_admissions=True, require_completion_evidence=True)
             save(out/f'{child["label"]}-analysis.json',result)
             aborted = child["process"].returncode == -signal.SIGKILL
-            checks[child["label"]+"_trace_expected_status"] = result["status"] in ("incomplete","invalid") if aborted else result["status"]=="complete"
+            if name == "observer_freeze":
+                # The deliberate freeze prevents independent observation of the drain.
+                expected_trace = ([i["code"] for i in result["issues"]] == ["missing_terminal_completion_observation"]
+                                  and result["primary"] is None)
+            else:
+                expected_trace = result["status"] in ("incomplete","invalid") if aborted else result["status"]=="complete"
+            checks[child["label"]+"_trace_expected_status"] = expected_trace
             if aborted:
                 checks[child["label"]+"_abort_no_primary"] = result["primary"] is None
                 checks[child["label"]+"_all_arrivals_durable"] = arrivals_match_manifest(manifest,csv_path.with_suffix(".arrivals.csv"))

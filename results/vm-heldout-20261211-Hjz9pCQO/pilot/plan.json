@@ -1,0 +1,2361 @@
+{
+  "schema": "bpos-campaign-v1",
+  "role": "pilot",
+  "frozen_before_execution": true,
+  "created_utc": "2026-12-11T08:19:34Z",
+  "configuration": {
+    "capacity": 8,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "timeout": 90,
+    "ops_per_ms": 400000,
+    "phase_seconds": 3,
+    "phases": 6,
+    "require_full_bottleneck_rotation": true,
+    "jitter_fraction": 0.1,
+    "rates": {
+      "quiet": 40,
+      "contended": 105,
+      "queue_building": 160
+    },
+    "blocks": 3,
+    "order_seed": 20420000,
+    "window_ns": 1500000000,
+    "instrumentation": "20ms authoritative observations and CSV; kernel ring events off"
+  },
+  "binary_sha256": {
+    "target/release/bpos-benchmark": "b2ae918609e5956b47343179b2767549ed359aaad56898b6803b6abfe423a2ee",
+    "target/release/bpos-controller": "cf6f214b7b645c8d2b17eddb4a441ed61125462254e2d417a6d209ed98fee5b6",
+    "crates/bpos-loader/target/release/bpos-loader": "d6f4d341b93b5ad05f9db4d25e0ffd1fa5fe9bb6e777b716f0d40042dcbe44e6",
+    "bpf/build/scx_bpos.bpf.o": "39ceb3a70e318c353e18324ef944579798e7175bddf8d90de91481b67c145645"
+  },
+  "runner_source_sha256": {
+    "scripts/run_pipeline.py": "95b98b3576002bb17a95dc0b217f4faa3225bcb73a832d6ce6e619c4512354a3",
+    "scripts/run_campaign.py": "278051c494461d33ef00b76e75d952c58fff990511416cb1422d69894cef0329",
+    "scripts/prepare_campaign.py": "7b60dafcd25d2492dd332575fdf712a8c758115c5b13388595d9b725ad1ed215",
+    "scripts/analyze_pipeline.py": "e8dcc6e8d5125ee65947a3805de9b231122e90fbbebe9299111b7eb20c24bedb",
+    "scripts/workload_manifest.py": "1cc99089d6e24dec1e896d2e91ba6171fe5bde3ba11dfb4a1e362eaa9041cded",
+    "scripts/analyze_integration.py": "e6f9be9247824dcf00d6b944e96d7ad0830d577fc91308d3d2880a14b9b099c4",
+    "scripts/weight_step.py": "ee30ea182727671525909ae81f9403afa8637fdcdbcce466cc58412f83686a5f"
+  },
+  "calibration_constants": {
+    "schema": "bpos-calibration-selection-v1",
+    "calibration_verified": true,
+    "static": "1000,1000,1000",
+    "frozen": "1,1,1.25",
+    "selection_rule": "For each family, minimize arithmetic mean of per-block per-regime primary area divided by the same-block reference (static-0 or frozen-0); equal weight per regime/block; tie by candidate index. No held-out inputs.",
+    "selection_scores": {
+      "static": [
+        {
+          "candidate_index": 0,
+          "label": "static-0",
+          "constant": "1000,1000,1000",
+          "mean_reference_ratio": {
+            "numerator": 1,
+            "denominator": 1,
+            "value": 1.0
+          },
+          "paired_cell_count": 6,
+          "ratios": [
+            {
+              "block": 1,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            },
+            {
+              "block": 1,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            },
+            {
+              "block": 1,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            },
+            {
+              "block": 2,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            },
+            {
+              "block": 2,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            },
+            {
+              "block": 2,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            }
+          ],
+          "selected": true
+        },
+        {
+          "candidate_index": 1,
+          "label": "static-1",
+          "constant": "750,1000,1250",
+          "mean_reference_ratio": {
+            "numerator": 314912287123877114815674082470163713463161755537345767239399329,
+            "denominator": 175376287712296998988469641674840844845068544267709003998395940,
+            "value": 1.7956377753900659
+          },
+          "paired_cell_count": 6,
+          "ratios": [
+            {
+              "block": 1,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 99542020106,
+                "denominator": 16452370351,
+                "value": 6.0503148167917145
+              }
+            },
+            {
+              "block": 1,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1665878977767,
+                "denominator": 1680138994345,
+                "value": 0.9915125970970281
+              }
+            },
+            {
+              "block": 1,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 168449145,
+                "denominator": 170166274,
+                "value": 0.9899091108970277
+              }
+            },
+            {
+              "block": 2,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 38245802578,
+                "denominator": 53560447317,
+                "value": 0.7140680202247087
+              }
+            },
+            {
+              "block": 2,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1720678288455,
+                "denominator": 1693816481837,
+                "value": 1.0158587467450237
+              }
+            },
+            {
+              "block": 2,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 1871872529,
+                "denominator": 1849377879,
+                "value": 1.012163360584892
+              }
+            }
+          ],
+          "selected": false
+        },
+        {
+          "candidate_index": 2,
+          "label": "static-2",
+          "constant": "600,900,1500",
+          "mean_reference_ratio": {
+            "numerator": 355075401854751440975600371630162831483590434636699780291545099,
+            "denominator": 175376287712296998988469641674840844845068544267709003998395940,
+            "value": 2.0246488649437544
+          },
+          "paired_cell_count": 6,
+          "ratios": [
+            {
+              "block": 1,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 239663085681,
+                "denominator": 32904740702,
+                "value": 7.2835427530487395
+              }
+            },
+            {
+              "block": 1,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1705236192917,
+                "denominator": 1680138994345,
+                "value": 1.014937572817768
+              }
+            },
+            {
+              "block": 1,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 92122325,
+                "denominator": 85083137,
+                "value": 1.082733056727798
+              }
+            },
+            {
+              "block": 2,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 14124346339,
+                "denominator": 17853482439,
+                "value": 0.7911255626043076
+              }
+            },
+            {
+              "block": 2,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1697420507819,
+                "denominator": 1693816481837,
+                "value": 1.0021277547010827
+              }
+            },
+            {
+              "block": 2,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 1800233417,
+                "denominator": 1849377879,
+                "value": 0.9734264897628312
+              }
+            }
+          ],
+          "selected": false
+        },
+        {
+          "candidate_index": 3,
+          "label": "static-3",
+          "constant": "1250,1000,750",
+          "mean_reference_ratio": {
+            "numerator": 1147903184474677449922015034838790225261416275254344148186015319,
+            "denominator": 964569582417633494436583029211624646647876993472399521991177670,
+            "value": 1.190067782976869
+          },
+          "paired_cell_count": 6,
+          "ratios": [
+            {
+              "block": 1,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 18306638618,
+                "denominator": 16452370351,
+                "value": 1.1127052350172324
+              }
+            },
+            {
+              "block": 1,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1672889229839,
+                "denominator": 1680138994345,
+                "value": 0.9956850209831442
+              }
+            },
+            {
+              "block": 1,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 1020377309,
+                "denominator": 935914507,
+                "value": 1.0902462793003806
+              }
+            },
+            {
+              "block": 2,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 103410288095,
+                "denominator": 53560447317,
+                "value": 1.9307211435886895
+              }
+            },
+            {
+              "block": 2,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1733698664082,
+                "denominator": 1693816481837,
+                "value": 1.0235457516635724
+              }
+            },
+            {
+              "block": 2,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 202918522,
+                "denominator": 205486431,
+                "value": 0.9875032673081952
+              }
+            }
+          ],
+          "selected": false
+        }
+      ],
+      "frozen": [
+        {
+          "candidate_index": 0,
+          "label": "frozen-0",
+          "constant": "1,1,1",
+          "mean_reference_ratio": {
+            "numerator": 1,
+            "denominator": 1,
+            "value": 1.0
+          },
+          "paired_cell_count": 6,
+          "ratios": [
+            {
+              "block": 1,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            },
+            {
+              "block": 1,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            },
+            {
+              "block": 1,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            },
+            {
+              "block": 2,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            },
+            {
+              "block": 2,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            },
+            {
+              "block": 2,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              }
+            }
+          ],
+          "selected": false
+        },
+        {
+          "candidate_index": 1,
+          "label": "frozen-1",
+          "constant": "1,1,1.25",
+          "mean_reference_ratio": {
+            "numerator": 133279013634707752732115457141732053122857524055187286118376301,
+            "denominator": 151119268538824181133179771006840826407403988434947691936919320,
+            "value": 0.8819458625189608
+          },
+          "paired_cell_count": 6,
+          "ratios": [
+            {
+              "block": 1,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 5948485623,
+                "denominator": 8461649221,
+                "value": 0.702993644340294
+              }
+            },
+            {
+              "block": 1,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 820821437691,
+                "denominator": 801013464806,
+                "value": 1.0247286390994654
+              }
+            },
+            {
+              "block": 1,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 469345789,
+                "denominator": 480724055,
+                "value": 0.976330982646583
+              }
+            },
+            {
+              "block": 2,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 18563185641,
+                "denominator": 36501582812,
+                "value": 0.5085583750329122
+              }
+            },
+            {
+              "block": 2,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1703801622617,
+                "denominator": 1652911379343,
+                "value": 1.0307882466718983
+              }
+            },
+            {
+              "block": 2,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 1880269150,
+                "denominator": 1793678791,
+                "value": 1.0482752873226118
+              }
+            }
+          ],
+          "selected": true
+        },
+        {
+          "candidate_index": 2,
+          "label": "frozen-2",
+          "constant": "1,1,1.5",
+          "mean_reference_ratio": {
+            "numerator": 4242474729776259799249343310626320833909484105846570129089479,
+            "denominator": 4317693386823548032376564885909737897354399669569934055340552,
+            "value": 0.982578972078741
+          },
+          "paired_cell_count": 6,
+          "ratios": [
+            {
+              "block": 1,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 5770347831,
+                "denominator": 8461649221,
+                "value": 0.6819412717652291
+              }
+            },
+            {
+              "block": 1,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 852062931639,
+                "denominator": 801013464806,
+                "value": 1.063731097011414
+              }
+            },
+            {
+              "block": 1,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 7637905,
+                "denominator": 7848556,
+                "value": 0.9731605406140952
+              }
+            },
+            {
+              "block": 2,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 10464529321,
+                "denominator": 9125395703,
+                "value": 1.146748005410851
+              }
+            },
+            {
+              "block": 2,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1659809813272,
+                "denominator": 1652911379343,
+                "value": 1.0041735050137666
+              }
+            },
+            {
+              "block": 2,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 1839811156,
+                "denominator": 1793678791,
+                "value": 1.0257194126570903
+              }
+            }
+          ],
+          "selected": false
+        },
+        {
+          "candidate_index": 3,
+          "label": "frozen-3",
+          "constant": "1,1,2",
+          "mean_reference_ratio": {
+            "numerator": 7891691349121585356260898167589118165798191743361495727064087,
+            "denominator": 1590729142513938748770313379019377120077936720367870441441256,
+            "value": 4.961052851932921
+          },
+          "paired_cell_count": 6,
+          "ratios": [
+            {
+              "block": 1,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 11142780352,
+                "denominator": 445349959,
+                "value": 25.020279281085553
+              }
+            },
+            {
+              "block": 1,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1646957364355,
+                "denominator": 1602026929612,
+                "value": 1.028045992181843
+              }
+            },
+            {
+              "block": 1,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 427559957,
+                "denominator": 384579244,
+                "value": 1.111760355428854
+              }
+            },
+            {
+              "block": 2,
+              "regime": "contended",
+              "reference_ratio": {
+                "numerator": 21657654203,
+                "denominator": 36501582812,
+                "value": 0.5933346593364709
+              }
+            },
+            {
+              "block": 2,
+              "regime": "queue_building",
+              "reference_ratio": {
+                "numerator": 1609201282009,
+                "denominator": 1652911379343,
+                "value": 0.973555692168219
+              }
+            },
+            {
+              "block": 2,
+              "regime": "quiet",
+              "reference_ratio": {
+                "numerator": 1864244144,
+                "denominator": 1793678791,
+                "value": 1.0393411313965857
+              }
+            }
+          ],
+          "selected": false
+        }
+      ]
+    },
+    "calibration_plan": "/home/vboxuser/BackpressureOS/results/eval-coverage-fixes-20261211-VdPUeuP8/calibration/plan.json",
+    "calibration_plan_sha256": "ebebdbd4666ec722924e2f91490207f3e0c8900c8ddba838ea81f8e538cf02aa",
+    "block_count": 2,
+    "regimes": [
+      "quiet",
+      "contended",
+      "queue_building"
+    ],
+    "planned_run_count": 48,
+    "scored_bottleneck_changes_per_run": [
+      "C->A",
+      "A->B",
+      "B->C"
+    ],
+    "binary_sha256": {
+      "target/release/bpos-benchmark": "b2ae918609e5956b47343179b2767549ed359aaad56898b6803b6abfe423a2ee",
+      "target/release/bpos-controller": "cf6f214b7b645c8d2b17eddb4a441ed61125462254e2d417a6d209ed98fee5b6",
+      "crates/bpos-loader/target/release/bpos-loader": "d6f4d341b93b5ad05f9db4d25e0ffd1fa5fe9bb6e777b716f0d40042dcbe44e6",
+      "bpf/build/scx_bpos.bpf.o": "39ceb3a70e318c353e18324ef944579798e7175bddf8d90de91481b67c145645"
+    },
+    "runner_source_sha256": {
+      "scripts/run_pipeline.py": "95b98b3576002bb17a95dc0b217f4faa3225bcb73a832d6ce6e619c4512354a3",
+      "scripts/run_campaign.py": "278051c494461d33ef00b76e75d952c58fff990511416cb1422d69894cef0329",
+      "scripts/prepare_campaign.py": "7b60dafcd25d2492dd332575fdf712a8c758115c5b13388595d9b725ad1ed215",
+      "scripts/analyze_pipeline.py": "e8dcc6e8d5125ee65947a3805de9b231122e90fbbebe9299111b7eb20c24bedb",
+      "scripts/workload_manifest.py": "1cc99089d6e24dec1e896d2e91ba6171fe5bde3ba11dfb4a1e362eaa9041cded",
+      "scripts/analyze_integration.py": "e6f9be9247824dcf00d6b944e96d7ad0830d577fc91308d3d2880a14b9b099c4",
+      "scripts/weight_step.py": "ee30ea182727671525909ae81f9403afa8637fdcdbcce466cc58412f83686a5f"
+    },
+    "run_primary_metrics": [
+      {
+        "id": "b01-queue_building-static-1",
+        "family": "static",
+        "candidate_index": 1,
+        "block": 1,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 555292992589,
+          "denominator": 1000000,
+          "value": 555292.992589
+        }
+      },
+      {
+        "id": "b01-queue_building-static-0",
+        "family": "static",
+        "candidate_index": 0,
+        "block": 1,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 336027798869,
+          "denominator": 600000,
+          "value": 560046.3314483333
+        }
+      },
+      {
+        "id": "b01-queue_building-frozen-2",
+        "family": "frozen",
+        "candidate_index": 2,
+        "block": 1,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 284020977213,
+          "denominator": 500000,
+          "value": 568041.954426
+        }
+      },
+      {
+        "id": "b01-queue_building-static-2",
+        "family": "static",
+        "candidate_index": 2,
+        "block": 1,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 1705236192917,
+          "denominator": 3000000,
+          "value": 568412.0643056667
+        }
+      },
+      {
+        "id": "b01-queue_building-frozen-0",
+        "family": "frozen",
+        "candidate_index": 0,
+        "block": 1,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 400506732403,
+          "denominator": 750000,
+          "value": 534008.9765373333
+        }
+      },
+      {
+        "id": "b01-queue_building-frozen-1",
+        "family": "frozen",
+        "candidate_index": 1,
+        "block": 1,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 273607145897,
+          "denominator": 500000,
+          "value": 547214.291794
+        }
+      },
+      {
+        "id": "b01-queue_building-frozen-3",
+        "family": "frozen",
+        "candidate_index": 3,
+        "block": 1,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 329391472871,
+          "denominator": 600000,
+          "value": 548985.7881183333
+        }
+      },
+      {
+        "id": "b01-queue_building-static-3",
+        "family": "static",
+        "candidate_index": 3,
+        "block": 1,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 1672889229839,
+          "denominator": 3000000,
+          "value": 557629.7432796666
+        }
+      },
+      {
+        "id": "b01-contended-frozen-0",
+        "family": "frozen",
+        "candidate_index": 0,
+        "block": 1,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 8461649221,
+          "denominator": 3000000,
+          "value": 2820.5497403333334
+        }
+      },
+      {
+        "id": "b01-contended-static-0",
+        "family": "static",
+        "candidate_index": 0,
+        "block": 1,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 16452370351,
+          "denominator": 1500000,
+          "value": 10968.246900666667
+        }
+      },
+      {
+        "id": "b01-contended-frozen-2",
+        "family": "frozen",
+        "candidate_index": 2,
+        "block": 1,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 1923449277,
+          "denominator": 1000000,
+          "value": 1923.449277
+        }
+      },
+      {
+        "id": "b01-contended-frozen-1",
+        "family": "frozen",
+        "candidate_index": 1,
+        "block": 1,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 1982828541,
+          "denominator": 1000000,
+          "value": 1982.828541
+        }
+      },
+      {
+        "id": "b01-contended-static-3",
+        "family": "static",
+        "candidate_index": 3,
+        "block": 1,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 9153319309,
+          "denominator": 750000,
+          "value": 12204.425745333334
+        }
+      },
+      {
+        "id": "b01-contended-static-2",
+        "family": "static",
+        "candidate_index": 2,
+        "block": 1,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 79887695227,
+          "denominator": 1000000,
+          "value": 79887.695227
+        }
+      },
+      {
+        "id": "b01-contended-static-1",
+        "family": "static",
+        "candidate_index": 1,
+        "block": 1,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 49771010053,
+          "denominator": 750000,
+          "value": 66361.34673733334
+        }
+      },
+      {
+        "id": "b01-contended-frozen-3",
+        "family": "frozen",
+        "candidate_index": 3,
+        "block": 1,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 3308012917,
+          "denominator": 46875,
+          "value": 70570.94222933333
+        }
+      },
+      {
+        "id": "b01-quiet-frozen-1",
+        "family": "frozen",
+        "candidate_index": 1,
+        "block": 1,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 469345789,
+          "denominator": 750000,
+          "value": 625.7943853333334
+        }
+      },
+      {
+        "id": "b01-quiet-static-3",
+        "family": "static",
+        "candidate_index": 3,
+        "block": 1,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 1020377309,
+          "denominator": 1500000,
+          "value": 680.2515393333333
+        }
+      },
+      {
+        "id": "b01-quiet-frozen-0",
+        "family": "frozen",
+        "candidate_index": 0,
+        "block": 1,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 96144811,
+          "denominator": 150000,
+          "value": 640.9654066666667
+        }
+      },
+      {
+        "id": "b01-quiet-frozen-2",
+        "family": "frozen",
+        "candidate_index": 2,
+        "block": 1,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 74851469,
+          "denominator": 120000,
+          "value": 623.7622416666667
+        }
+      },
+      {
+        "id": "b01-quiet-static-0",
+        "family": "static",
+        "candidate_index": 0,
+        "block": 1,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 935914507,
+          "denominator": 1500000,
+          "value": 623.9430046666666
+        }
+      },
+      {
+        "id": "b01-quiet-static-1",
+        "family": "static",
+        "candidate_index": 1,
+        "block": 1,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 123529373,
+          "denominator": 200000,
+          "value": 617.646865
+        }
+      },
+      {
+        "id": "b01-quiet-frozen-3",
+        "family": "frozen",
+        "candidate_index": 3,
+        "block": 1,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 427559957,
+          "denominator": 600000,
+          "value": 712.5999283333333
+        }
+      },
+      {
+        "id": "b01-quiet-static-2",
+        "family": "static",
+        "candidate_index": 2,
+        "block": 1,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 40533823,
+          "denominator": 60000,
+          "value": 675.5637166666667
+        }
+      },
+      {
+        "id": "b02-quiet-static-1",
+        "family": "static",
+        "candidate_index": 1,
+        "block": 2,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 1871872529,
+          "denominator": 3000000,
+          "value": 623.9575096666666
+        }
+      },
+      {
+        "id": "b02-quiet-frozen-2",
+        "family": "frozen",
+        "candidate_index": 2,
+        "block": 2,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 459952789,
+          "denominator": 750000,
+          "value": 613.2703853333334
+        }
+      },
+      {
+        "id": "b02-quiet-frozen-3",
+        "family": "frozen",
+        "candidate_index": 3,
+        "block": 2,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 116515259,
+          "denominator": 187500,
+          "value": 621.4147146666667
+        }
+      },
+      {
+        "id": "b02-quiet-static-2",
+        "family": "static",
+        "candidate_index": 2,
+        "block": 2,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 1800233417,
+          "denominator": 3000000,
+          "value": 600.0778056666667
+        }
+      },
+      {
+        "id": "b02-quiet-frozen-0",
+        "family": "frozen",
+        "candidate_index": 0,
+        "block": 2,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 1793678791,
+          "denominator": 3000000,
+          "value": 597.8929303333333
+        }
+      },
+      {
+        "id": "b02-quiet-static-3",
+        "family": "static",
+        "candidate_index": 3,
+        "block": 2,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 304377783,
+          "denominator": 500000,
+          "value": 608.755566
+        }
+      },
+      {
+        "id": "b02-quiet-static-0",
+        "family": "static",
+        "candidate_index": 0,
+        "block": 2,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 616459293,
+          "denominator": 1000000,
+          "value": 616.459293
+        }
+      },
+      {
+        "id": "b02-quiet-frozen-1",
+        "family": "frozen",
+        "candidate_index": 1,
+        "block": 2,
+        "regime": "quiet",
+        "primary_area_request_ms_exact": {
+          "numerator": 37605383,
+          "denominator": 60000,
+          "value": 626.7563833333334
+        }
+      },
+      {
+        "id": "b02-contended-frozen-3",
+        "family": "frozen",
+        "candidate_index": 3,
+        "block": 2,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 21657654203,
+          "denominator": 3000000,
+          "value": 7219.218067666667
+        }
+      },
+      {
+        "id": "b02-contended-frozen-2",
+        "family": "frozen",
+        "candidate_index": 2,
+        "block": 2,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 10464529321,
+          "denominator": 750000,
+          "value": 13952.705761333333
+        }
+      },
+      {
+        "id": "b02-contended-static-0",
+        "family": "static",
+        "candidate_index": 0,
+        "block": 2,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 17853482439,
+          "denominator": 1000000,
+          "value": 17853.482439
+        }
+      },
+      {
+        "id": "b02-contended-static-2",
+        "family": "static",
+        "candidate_index": 2,
+        "block": 2,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 14124346339,
+          "denominator": 1000000,
+          "value": 14124.346339
+        }
+      },
+      {
+        "id": "b02-contended-static-3",
+        "family": "static",
+        "candidate_index": 3,
+        "block": 2,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 20682057619,
+          "denominator": 600000,
+          "value": 34470.09603166667
+        }
+      },
+      {
+        "id": "b02-contended-frozen-1",
+        "family": "frozen",
+        "candidate_index": 1,
+        "block": 2,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 6187728547,
+          "denominator": 1000000,
+          "value": 6187.728547
+        }
+      },
+      {
+        "id": "b02-contended-static-1",
+        "family": "static",
+        "candidate_index": 1,
+        "block": 2,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 19122901289,
+          "denominator": 1500000,
+          "value": 12748.600859333334
+        }
+      },
+      {
+        "id": "b02-contended-frozen-0",
+        "family": "frozen",
+        "candidate_index": 0,
+        "block": 2,
+        "regime": "contended",
+        "primary_area_request_ms_exact": {
+          "numerator": 9125395703,
+          "denominator": 750000,
+          "value": 12167.194270666667
+        }
+      },
+      {
+        "id": "b02-queue_building-static-1",
+        "family": "static",
+        "candidate_index": 1,
+        "block": 2,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 114711885897,
+          "denominator": 200000,
+          "value": 573559.429485
+        }
+      },
+      {
+        "id": "b02-queue_building-static-2",
+        "family": "static",
+        "candidate_index": 2,
+        "block": 2,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 1697420507819,
+          "denominator": 3000000,
+          "value": 565806.8359396667
+        }
+      },
+      {
+        "id": "b02-queue_building-static-3",
+        "family": "static",
+        "candidate_index": 3,
+        "block": 2,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 288949777347,
+          "denominator": 500000,
+          "value": 577899.554694
+        }
+      },
+      {
+        "id": "b02-queue_building-frozen-1",
+        "family": "frozen",
+        "candidate_index": 1,
+        "block": 2,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 1703801622617,
+          "denominator": 3000000,
+          "value": 567933.8742056667
+        }
+      },
+      {
+        "id": "b02-queue_building-static-0",
+        "family": "static",
+        "candidate_index": 0,
+        "block": 2,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 1693816481837,
+          "denominator": 3000000,
+          "value": 564605.4939456667
+        }
+      },
+      {
+        "id": "b02-queue_building-frozen-3",
+        "family": "frozen",
+        "candidate_index": 3,
+        "block": 2,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 1609201282009,
+          "denominator": 3000000,
+          "value": 536400.4273363333
+        }
+      },
+      {
+        "id": "b02-queue_building-frozen-2",
+        "family": "frozen",
+        "candidate_index": 2,
+        "block": 2,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 207476226659,
+          "denominator": 375000,
+          "value": 553269.9377573334
+        }
+      },
+      {
+        "id": "b02-queue_building-frozen-0",
+        "family": "frozen",
+        "candidate_index": 0,
+        "block": 2,
+        "regime": "queue_building",
+        "primary_area_request_ms_exact": {
+          "numerator": 550970459781,
+          "denominator": 1000000,
+          "value": 550970.459781
+        }
+      }
+    ],
+    "inputs_root": "/home/vboxuser/BackpressureOS/results/eval-coverage-fixes-20261211-VdPUeuP8/calibration",
+    "inputs_sha256": {
+      "campaign-status.json": "940dba3e0bd43d944e2b43457b427c147fce487658727d80cc5b79aa5e37c20b",
+      "manifests/block-01-contended.csv": "e044596e67dda432295d8cf518fea6fa4185eac451da8baaf52ff89b9577e9c7",
+      "manifests/block-01-contended.json": "dcfa0da369acc8e2c8b9b17811a9e0191e85288d0a514418140fae6eaeddbfd8",
+      "manifests/block-01-queue_building.csv": "9dc8895877404119b6c73441a7f4a341ac484e2b4681a699218a78bc4db818c4",
+      "manifests/block-01-queue_building.json": "12ea50ea3d542e5d49927d772061784f58a3506b5c321813ff0c9e28fe229233",
+      "manifests/block-01-quiet.csv": "03587008ce38feebccfc064a4023ca21fbbed9be627788a9c480dd175051a6fc",
+      "manifests/block-01-quiet.json": "ff489db79f9fa7a9d039c5c30a24f460bc512ae6eb3d26b082499a7417faed1e",
+      "manifests/block-02-contended.csv": "2d84867d0bb4b0354b396ce68263d04c3fe99f322865ff7d72df22a1fb4519d0",
+      "manifests/block-02-contended.json": "b4d021e3c0ced805c37a67c67a0e937c9d278d13cfc82baf49ea08d78f508a2f",
+      "manifests/block-02-queue_building.csv": "a85ca47a6e6a4d2a2f6e7b43c5638ab87c0932e7e47245d218368436fe87e363",
+      "manifests/block-02-queue_building.json": "7b8030b69d53e9e7fc038cc9cc8b65c85182645ebba55c896525f95dc2b8f62b",
+      "manifests/block-02-quiet.csv": "390c021528b034a00be407142f48b0cdf4b6706eb9b6c76de80c97df0af96486",
+      "manifests/block-02-quiet.json": "ef03defca7eb27de9c4725b98088815e33b7bd5cc90bd5b5c4949df9cfab957a",
+      "plan.json": "ebebdbd4666ec722924e2f91490207f3e0c8900c8ddba838ea81f8e538cf02aa",
+      "plan.sha256": "9b8cc512d753a395d231fdb2f3be1bf61827a3cbd43bf5ff4f89b3c1b44e6781",
+      "runs/b01-contended-frozen-0/analysis.json": "4440484d30a8b2421539e8c391d85ef5e7c393102188430479b592b25d100656",
+      "runs/b01-contended-frozen-0/benchmark.log": "15b414f8e4cbdea9103f809efa253f7eb9b96c70758da8e42d3d0fd402e0ab13",
+      "runs/b01-contended-frozen-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-contended-frozen-0/controller.log": "ee99ab3b8fcc6df3100373c5d49a05fbb17ee0ad8022df25be610384d4d1d68a",
+      "runs/b01-contended-frozen-0/integration.json": "07e4d73fcded9e51409893a2e7fc935a39ad994b0e6d20a0df03328e8a20effb",
+      "runs/b01-contended-frozen-0/manifest.csv": "e044596e67dda432295d8cf518fea6fa4185eac451da8baaf52ff89b9577e9c7",
+      "runs/b01-contended-frozen-0/manifest.json": "dcfa0da369acc8e2c8b9b17811a9e0191e85288d0a514418140fae6eaeddbfd8",
+      "runs/b01-contended-frozen-0/requests.admissions.csv": "eea236f7005656addbcf0014dbdcb9791000e903c3d941fadf6287c002335b0a",
+      "runs/b01-contended-frozen-0/requests.arrivals.csv": "7ae869e0108044e9a57d87642848db85eca7ef3b0fcfb94f448dab22c0dc457a",
+      "runs/b01-contended-frozen-0/requests.completions.csv": "65836575423d9f92599b95e5acbb1c3e3e50286d6f2425b03efe14066c755eab",
+      "runs/b01-contended-frozen-0/requests.csv": "85467b6104bdfa42f9195e1436891cf37f3b6a29bc7f4390d11bc080135e7dd0",
+      "runs/b01-contended-frozen-0/requests.observations.csv": "aa0b870b510eefb5dc32d0d680e7264e74a17d32e91bf2ead2ce694a858ec2ba",
+      "runs/b01-contended-frozen-0/requests.stage-0.csv": "5ff2bee243e651e935fba068d47adcf3225c2ae2f1c2d0b2a0ea2085b48bce19",
+      "runs/b01-contended-frozen-0/requests.stage-1.csv": "7eeebc53a6288a83ceb64706d6ca46a6773234f46f31fefff3309a5cd25b8e8d",
+      "runs/b01-contended-frozen-0/requests.stage-2.csv": "7c96f9862da30a8d4af5ad6512efec9fd1b186698720b661ae49202488178af3",
+      "runs/b01-contended-frozen-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-contended-frozen-0/state.jsonl": "fd8b947e675cb856d3556564e941e0d7178660b47147feff5a72ec716d5a7a5d",
+      "runs/b01-contended-frozen-0/verification.json": "e339800464e976ffc3933b3eca47d704a434e33544d5fadf83cfe4edb9d27bd3",
+      "runs/b01-contended-frozen-0/weights.csv": "0b74ad161b29a41d3a619577df286cdc65998a842225d3b3ff763f2cc325ff44",
+      "runs/b01-contended-frozen-1/analysis.json": "70f5c3403450e824bf36bdb9812743e508bd47e617f5ff0cd8e7ef8ef6f3c4ca",
+      "runs/b01-contended-frozen-1/benchmark.log": "b01f26b50a10f56559fb665ed6557738ba60c6f0cdc7a79730d39eef103ec49c",
+      "runs/b01-contended-frozen-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-contended-frozen-1/controller.log": "0734ee1626939acc048cdc7d4dda65b6af5ca436009e7e09f6e1c5f6b63e1677",
+      "runs/b01-contended-frozen-1/integration.json": "7537838759089b58b2ed7b06ab747bcb39627eb7efd0dd66a7f763d27d4dd3d0",
+      "runs/b01-contended-frozen-1/manifest.csv": "e044596e67dda432295d8cf518fea6fa4185eac451da8baaf52ff89b9577e9c7",
+      "runs/b01-contended-frozen-1/manifest.json": "dcfa0da369acc8e2c8b9b17811a9e0191e85288d0a514418140fae6eaeddbfd8",
+      "runs/b01-contended-frozen-1/requests.admissions.csv": "9eec16b2ac977319849d990f55c51196b288d3a77229630fa64390daf307520c",
+      "runs/b01-contended-frozen-1/requests.arrivals.csv": "3fbc0619d8f2b05c5f26f889e92121f64abd4d96d71a31fde16134c9779b64bd",
+      "runs/b01-contended-frozen-1/requests.completions.csv": "bdaab39f38abc1587fbbbb039db32a7c3f3dd1ca248c94f2ec0a2201b87faf66",
+      "runs/b01-contended-frozen-1/requests.csv": "67bfa7e784fff2ec248528d56e7c74bdb668c43b18dc89fab099686de64a38a2",
+      "runs/b01-contended-frozen-1/requests.observations.csv": "121f4f4fef9459df8e7aadb4cbf84ca9275b7d85210e11debcfd226c1af5a9b1",
+      "runs/b01-contended-frozen-1/requests.stage-0.csv": "69943c68fb9ddcf7c0180d7bdab03d18d237c6603c34ed921b2a9173621c5d32",
+      "runs/b01-contended-frozen-1/requests.stage-1.csv": "87b5f4ac291594cee38468b8fe54e73217c7fc2791b6cb8317dae58724d965a9",
+      "runs/b01-contended-frozen-1/requests.stage-2.csv": "a47bcde924e7d86e4bbac3828c8a183fbc48fb0388cc5acabdd917ca0c12cf00",
+      "runs/b01-contended-frozen-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-contended-frozen-1/state.jsonl": "9ba1c1c17b079f9beafc1c62e4fd86c652e3bc6c21766d1741f9498c74c086bc",
+      "runs/b01-contended-frozen-1/verification.json": "de1a90f4a4437f6ab6bd311ab4a399b714b35c48361b9bb15ed30bacbfb3773a",
+      "runs/b01-contended-frozen-1/weights.csv": "11974b61c1b10837814ebe5f91b39efb9df1f2201bd048e8264ebce2d5ae9321",
+      "runs/b01-contended-frozen-2/analysis.json": "f6229933420d67d2ccc2a9b7cc7ce8e24e528c94f44bdda86a8b5762da6ec4c7",
+      "runs/b01-contended-frozen-2/benchmark.log": "de659852c0631b87a83a0be1ad6c5f94644a230cec0f55bcfd67b4ef43e16655",
+      "runs/b01-contended-frozen-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-contended-frozen-2/controller.log": "b782a9c29532cee7d2f2878318c5af119faebf8086fc569df7874be875c009c8",
+      "runs/b01-contended-frozen-2/integration.json": "8df2ad2cbab582feb2b081346f88644d2174c437cfe9ddf574f481f5a1c57a6c",
+      "runs/b01-contended-frozen-2/manifest.csv": "e044596e67dda432295d8cf518fea6fa4185eac451da8baaf52ff89b9577e9c7",
+      "runs/b01-contended-frozen-2/manifest.json": "dcfa0da369acc8e2c8b9b17811a9e0191e85288d0a514418140fae6eaeddbfd8",
+      "runs/b01-contended-frozen-2/requests.admissions.csv": "9fc6be45d9a7591d42ba502a8e229162187285701342b070a03e360deb9607fa",
+      "runs/b01-contended-frozen-2/requests.arrivals.csv": "771fa737c0c0563998d28e4f7171055ad783e29a54aff4368d756251e6763041",
+      "runs/b01-contended-frozen-2/requests.completions.csv": "a57dfc5c18bb3e226f9ec4968d18bdd47b03a9db9e476763920107d350d4cb20",
+      "runs/b01-contended-frozen-2/requests.csv": "dc77a28edde24901df7602fb457f1699dc354484485d67a14c44a2525c99fa56",
+      "runs/b01-contended-frozen-2/requests.observations.csv": "d1a7d2c565bd4f036e32fca62e9d7b1e1f8f406ff8527b9d1ca6a861360c3338",
+      "runs/b01-contended-frozen-2/requests.stage-0.csv": "454b1e939868ed60ba3ebfa5a14af5c200be7ae36466c6ba49dca6549abd709f",
+      "runs/b01-contended-frozen-2/requests.stage-1.csv": "ed55906a1a8c000cc3358c8286bc0b10c608632d2f0fbb86ada1aff1107766c5",
+      "runs/b01-contended-frozen-2/requests.stage-2.csv": "d442b64cbb1cc40b21b756a099a4089f2a72fc070be66dae17924ccee41bb180",
+      "runs/b01-contended-frozen-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-contended-frozen-2/state.jsonl": "89b4b2b764a4d2131ad8f79032ffb524d5da758b216ccfe4eb205c4adf5d2bb6",
+      "runs/b01-contended-frozen-2/verification.json": "8f396dbed328f5104ea159d6074e837450cd478a0f89e2f28f6e7802749fc88a",
+      "runs/b01-contended-frozen-2/weights.csv": "1ee3f7e7b5c226836732877384d181950071260da1c02e11d7ea7c0bd01363ea",
+      "runs/b01-contended-frozen-3/analysis.json": "5f982d4a46d9d4ef4798ee9b112329d797264cb0348c961c6acd85266820c9e8",
+      "runs/b01-contended-frozen-3/benchmark.log": "cfc8852a42fcd4f28b98e3009daee1fb37c6744b24e580660444566166000bd4",
+      "runs/b01-contended-frozen-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-contended-frozen-3/controller.log": "0377194a0876398c267c03fc45870d957e4109d1798c0ab9ec92cad1d4f74e39",
+      "runs/b01-contended-frozen-3/integration.json": "8ca48b5382e0e1bc0c65fdf0002d9db54e62176529b23610edb355120a2315d4",
+      "runs/b01-contended-frozen-3/manifest.csv": "e044596e67dda432295d8cf518fea6fa4185eac451da8baaf52ff89b9577e9c7",
+      "runs/b01-contended-frozen-3/manifest.json": "dcfa0da369acc8e2c8b9b17811a9e0191e85288d0a514418140fae6eaeddbfd8",
+      "runs/b01-contended-frozen-3/requests.admissions.csv": "03fa0902e6a402e1524cf218b514c8569e93f01b5d7dd42305b4fb98f819560c",
+      "runs/b01-contended-frozen-3/requests.arrivals.csv": "547376c489ec07e3a6dca4852e98eaa46aea03551f4e84046d052496d7408bb5",
+      "runs/b01-contended-frozen-3/requests.completions.csv": "b78f0121d095df1e34d7042cc01969d15b90cf5f8e9c9380c66f687268d42738",
+      "runs/b01-contended-frozen-3/requests.csv": "c9de626487265b3be225012aeafb1aa871e1ece0c14e759240baf47b88c27149",
+      "runs/b01-contended-frozen-3/requests.observations.csv": "8b8e407bafd1cbc4425d31715c4ae5158003b8541eb1795007eabb088da80c76",
+      "runs/b01-contended-frozen-3/requests.stage-0.csv": "b440132a450ba572c1138f6f05a8f24f84b584ad82e76db3f308cfe79bbfc616",
+      "runs/b01-contended-frozen-3/requests.stage-1.csv": "08b636f10c764b7c8e0840754cf4f721cee8eadb727c6a9ff78a4dd85621f8c2",
+      "runs/b01-contended-frozen-3/requests.stage-2.csv": "6950ab876fd9cd293f6799fb265bd302b3eb4e6cec1d0b5620a2de376128fae1",
+      "runs/b01-contended-frozen-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-contended-frozen-3/state.jsonl": "7c808d8a3e4af565658205a44e1d52d637a738ace2150fdbd8df002109ff9168",
+      "runs/b01-contended-frozen-3/verification.json": "bb9a564ff605fe01b91692912182ee3664519f44417d6ab3a67469d6f0ab8478",
+      "runs/b01-contended-frozen-3/weights.csv": "6072d4b89fd118cbb30cbb0719e74dbd703c5846be09e83fcb6226c4ecb4e98b",
+      "runs/b01-contended-static-0/analysis.json": "0f61b86fd935e7bfc91b301d084711a6ab7e2f721b115bf4cf060c9c3f9c4c90",
+      "runs/b01-contended-static-0/benchmark.log": "e53a8d72de5883a6d53e273584971a54aba844bfa895863cb1af764030cb8e8f",
+      "runs/b01-contended-static-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-contended-static-0/controller.log": "7fcbf408fddd1e055abeef1d57ed98c723d27849c70c974753659a437f64c141",
+      "runs/b01-contended-static-0/integration.json": "973362a1fb0e8333db904d16b018e3a6b24f5bf1cdbb433ea07275909c347b2e",
+      "runs/b01-contended-static-0/manifest.csv": "e044596e67dda432295d8cf518fea6fa4185eac451da8baaf52ff89b9577e9c7",
+      "runs/b01-contended-static-0/manifest.json": "dcfa0da369acc8e2c8b9b17811a9e0191e85288d0a514418140fae6eaeddbfd8",
+      "runs/b01-contended-static-0/requests.admissions.csv": "cf6af950abb34f8a6c357a946154a9caa860913e7b8b773464ec7540f68d1229",
+      "runs/b01-contended-static-0/requests.arrivals.csv": "2e4ae24b304d096dbce21c4c5645e6cddc82af758bed95d1057a5781cbb6a307",
+      "runs/b01-contended-static-0/requests.completions.csv": "a7a7da08cf4025ae28b46ccc4e7db6a056dc5d2c8f439ef4f50232ecf9d5299e",
+      "runs/b01-contended-static-0/requests.csv": "ba330139aa1aae2cfe8c26e36cf76f662c0185c5ece0a3b60a7c9bc04202ba00",
+      "runs/b01-contended-static-0/requests.observations.csv": "a98be4d2ea9bb4ef929a3d58f9699cd4a9cd7edc5a8e63a0aa5a901551f9e974",
+      "runs/b01-contended-static-0/requests.stage-0.csv": "b6a46c5baf361f1b9c3b0498394a0293dbeb8c8e6bac5cb2f133c3088137dce3",
+      "runs/b01-contended-static-0/requests.stage-1.csv": "d0357de6c88a2570ed93070b158cf5b588a390b2de5db494f5fe2faf813b3c95",
+      "runs/b01-contended-static-0/requests.stage-2.csv": "a0e9157c475267b4fcda11a4a8919c07441cfef5258a265ee5147d2085c82d01",
+      "runs/b01-contended-static-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-contended-static-0/state.jsonl": "0ddc7deda1c6e0bf5a22d67d3833dc178f86693322c07c0767ed6e85e3174e92",
+      "runs/b01-contended-static-0/verification.json": "5d6edaa8551a0d56e81014e99bacc67e47fbdf913005a854c65807b3c1295b9a",
+      "runs/b01-contended-static-0/weights.csv": "d8bc6b0b98bf95a9a6311d5f715c79e0339f0a779b7721e7b19c2c12477cf959",
+      "runs/b01-contended-static-1/analysis.json": "f9e8339874b46a916749fc1f4493870171fe03fb13a182d436c8c469fb126a4a",
+      "runs/b01-contended-static-1/benchmark.log": "b0d33c4d40a95f437572650b43b0d243e1608f792fc2d47c3e9ac02223ecd183",
+      "runs/b01-contended-static-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-contended-static-1/controller.log": "375fedbd5cf4e5aabd9489c098fbf2619d543c9ecc05867ba8b22bffcc45e62e",
+      "runs/b01-contended-static-1/integration.json": "f1763bd94ca6c846a6c0fdd19a613f4e08f6a55c63a257372ff33b19fc1855cc",
+      "runs/b01-contended-static-1/manifest.csv": "e044596e67dda432295d8cf518fea6fa4185eac451da8baaf52ff89b9577e9c7",
+      "runs/b01-contended-static-1/manifest.json": "dcfa0da369acc8e2c8b9b17811a9e0191e85288d0a514418140fae6eaeddbfd8",
+      "runs/b01-contended-static-1/requests.admissions.csv": "900f6e00b55956b7d6ebabf43be4e54270485dc359879eadab411bc950114231",
+      "runs/b01-contended-static-1/requests.arrivals.csv": "0829d203eece50cb633bb86bc49bbeae1bf7b757443bdec50ad00db42f3820ae",
+      "runs/b01-contended-static-1/requests.completions.csv": "16862536b4a1bb1e0aef64c39443490225c3dc67cd54f1f528831239cde5ddef",
+      "runs/b01-contended-static-1/requests.csv": "8ef4350429f562b714fe2f03e89d9d819d8360017a81887385cf0ad636c54d34",
+      "runs/b01-contended-static-1/requests.observations.csv": "6e9f2cfa0e3ece5232502a828f748392a7f68ab3438e2348bf8a97172a58c791",
+      "runs/b01-contended-static-1/requests.stage-0.csv": "58c03fdb215d5ad0cbe4213c882afe983ed562535389c9ea3058161eec8f4336",
+      "runs/b01-contended-static-1/requests.stage-1.csv": "e2378b47d623351c24e73ae2f95ef69590b65949c55adb694f9521760ba787d4",
+      "runs/b01-contended-static-1/requests.stage-2.csv": "a4293aa21c0ca9ab63a288c4fc475a4381175be57fbbe701dfb3e8c2ae2c0d31",
+      "runs/b01-contended-static-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-contended-static-1/state.jsonl": "eeea1038daa2ad4e812a36e3b4b640a3900ef96d5a3442995ce863f16358de54",
+      "runs/b01-contended-static-1/verification.json": "876853bde6fa000349e501ef661c6f3e15092b10fabb8e008cdd0e14db1ef6d1",
+      "runs/b01-contended-static-1/weights.csv": "24842ca3e4f055212a0be6c2045b75fa5cd368acef9088e0bda49f36cd4a74a6",
+      "runs/b01-contended-static-2/analysis.json": "2e4689f1f11c008c61592359e70453e0c4bdb85f092f2abe8cf0824d92b5cc94",
+      "runs/b01-contended-static-2/benchmark.log": "d22e9a9fcfb240321f0850b00f3f961b9a76de02b455c19305c5c00268e00b14",
+      "runs/b01-contended-static-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-contended-static-2/controller.log": "1fe65f261e5d5d57be94bb0bec2b7e9cfb33544ca7f9dbf116116395ebc067e6",
+      "runs/b01-contended-static-2/integration.json": "720b2b04ec5dec080b32a7c935b0c7e40ec550032da87d3faee12eb32ac8ecb2",
+      "runs/b01-contended-static-2/manifest.csv": "e044596e67dda432295d8cf518fea6fa4185eac451da8baaf52ff89b9577e9c7",
+      "runs/b01-contended-static-2/manifest.json": "dcfa0da369acc8e2c8b9b17811a9e0191e85288d0a514418140fae6eaeddbfd8",
+      "runs/b01-contended-static-2/requests.admissions.csv": "ffe7293f287838b168ac9e7f3913cc17c688e79339c49ec1388c27b285cbe1a4",
+      "runs/b01-contended-static-2/requests.arrivals.csv": "a4c5a3788cc7904fa1700d3f310ccf43c5ee8e180c42237cf588ee548106f53c",
+      "runs/b01-contended-static-2/requests.completions.csv": "48b6ccd84ef64ae4a13525e79bb016145f4b3b3740c4c734220f6989df839ce6",
+      "runs/b01-contended-static-2/requests.csv": "76cbc7eb1a7a6e9458c6d8ac527f81afc8d4adf58a7baea0e8613c6146c2c418",
+      "runs/b01-contended-static-2/requests.observations.csv": "51e1c31a0ffb4864b05320e4b903952e09e9010752b3cddf43166a8e1aa0b314",
+      "runs/b01-contended-static-2/requests.stage-0.csv": "1a3eb4b61617a2731b441d396dc9f003018802e42f252a15dffcd381ade96fb6",
+      "runs/b01-contended-static-2/requests.stage-1.csv": "d3377b1efbec3920f5533c9c3f3850adcc89c130908d0c827bb6233fede542cd",
+      "runs/b01-contended-static-2/requests.stage-2.csv": "9f5a3207223b894fa12ee0ea79f9bb9a035f7a13d7745a4fa30f38ac12aa3c45",
+      "runs/b01-contended-static-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-contended-static-2/state.jsonl": "cbb3b5477bd2ca9253cce1759f4bfeaae1bfbf2960e0070bb6716513124a1cf3",
+      "runs/b01-contended-static-2/verification.json": "93530df9af6cdcaa746940f4115dd9fbc496d4525b7b5529fbe283fd469dc9c1",
+      "runs/b01-contended-static-2/weights.csv": "b91db1f9786a5b7099970bccda39b26c0b09574b46cacaac5a96da638103576e",
+      "runs/b01-contended-static-3/analysis.json": "699a0f2749e1f449ba9f3ba5fada99cda2e0c6c001138f5491a6c4e730e67744",
+      "runs/b01-contended-static-3/benchmark.log": "0756c1b2490894048ed42d8088c3ec75e64752ae8c778782c916a5a482b1276c",
+      "runs/b01-contended-static-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-contended-static-3/controller.log": "04078889a838767fef1cb584821584339d5df6e954664917df3d9bddff3a59e6",
+      "runs/b01-contended-static-3/integration.json": "cf2d6d4242b27d5b5da5b16d530fbe211f0d1dddbde21fa891d569207f44ea87",
+      "runs/b01-contended-static-3/manifest.csv": "e044596e67dda432295d8cf518fea6fa4185eac451da8baaf52ff89b9577e9c7",
+      "runs/b01-contended-static-3/manifest.json": "dcfa0da369acc8e2c8b9b17811a9e0191e85288d0a514418140fae6eaeddbfd8",
+      "runs/b01-contended-static-3/requests.admissions.csv": "8d137131c04a67366d784491b6069ab129e5e8ca7ea02ee95d6bab076eec64d9",
+      "runs/b01-contended-static-3/requests.arrivals.csv": "43a4b7d9644ca55fc6e34671aee9e1f730e9121c011c343b986adf3ae9ee6092",
+      "runs/b01-contended-static-3/requests.completions.csv": "75fa73e807b0033f2f1a6d0f46c60155256b5fa80e823bf799ed58625f23b5c8",
+      "runs/b01-contended-static-3/requests.csv": "11a70a083e7a96c7cb6ad3f1b1658dc8b46d9ac04dad4f04f08369037ea54021",
+      "runs/b01-contended-static-3/requests.observations.csv": "0c495b501d66029ab7543488aa5570783212fb064b16ab8657cea7571b8bca62",
+      "runs/b01-contended-static-3/requests.stage-0.csv": "a1c3e0f127b12dc6648a6f63ca9394ea3d32a0614dfa6dc77a5762f15b8df464",
+      "runs/b01-contended-static-3/requests.stage-1.csv": "734be059b6acb051d3e25ab823b1a150c9e55b7a54b7208344562f4e1a4c01f8",
+      "runs/b01-contended-static-3/requests.stage-2.csv": "2f481f98b13e62956f6648056932ba5c484f618db65e12618638156435931928",
+      "runs/b01-contended-static-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-contended-static-3/state.jsonl": "40782cc2705a312012b3e525f3529aa4f9a9b56e03a02bb2b9446f8ed514db00",
+      "runs/b01-contended-static-3/verification.json": "966814dc20d8d393d674202505fbc882dd0b4a20b84395314db56fc6254e6dd6",
+      "runs/b01-contended-static-3/weights.csv": "24cb82ea9bc086118a48958d22ccc3f79cda946200cc8572a86740aab2e847ac",
+      "runs/b01-queue_building-frozen-0/analysis.json": "407f5800f5fa6aced6dfa46695fc66aff79814239326f4d03e3df49e9a5f9724",
+      "runs/b01-queue_building-frozen-0/benchmark.log": "17056032e979026811a4885527d640462374dc14bce304f00fc622e24c21d53f",
+      "runs/b01-queue_building-frozen-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-queue_building-frozen-0/controller.log": "4c4cb8a9f4beb838b501e65e1626c61cb698d6a862fdcf5a884e58ae415555b9",
+      "runs/b01-queue_building-frozen-0/integration.json": "fa58ae8500c8c61c5433e087a536777fb950853e5702bbacce8c4483aa718a20",
+      "runs/b01-queue_building-frozen-0/manifest.csv": "9dc8895877404119b6c73441a7f4a341ac484e2b4681a699218a78bc4db818c4",
+      "runs/b01-queue_building-frozen-0/manifest.json": "12ea50ea3d542e5d49927d772061784f58a3506b5c321813ff0c9e28fe229233",
+      "runs/b01-queue_building-frozen-0/requests.admissions.csv": "afbcfe1841fb692b90dbdfcd511b908e90627531d024b03f49a376d04e9fd71a",
+      "runs/b01-queue_building-frozen-0/requests.arrivals.csv": "360a96080d1e2bee13c300188c4cf38cf8d86fc6947b95a2ff279cba5a9d11b0",
+      "runs/b01-queue_building-frozen-0/requests.completions.csv": "bb3e225b2a574a90fb2e7410bcbf6475f0c90a7043a1b812a58157e1e1f39ea5",
+      "runs/b01-queue_building-frozen-0/requests.csv": "922626798a1c838a59db438f99244abd3e143b7e5da548673c056d2c4115cc53",
+      "runs/b01-queue_building-frozen-0/requests.observations.csv": "20d498f5a27167c2fe359b3081b41fae8519b6ff2171130b6478b19dbaab595a",
+      "runs/b01-queue_building-frozen-0/requests.stage-0.csv": "f3df8abcff8a7e02b9f538cc7eeaecc09bd70d1172772b4ad98d4bea07b7cbf5",
+      "runs/b01-queue_building-frozen-0/requests.stage-1.csv": "fcf68c846d92d7564ea5f9b6dd4c3019c8856e3ee7cc131fcf31ea0c8cb4fae3",
+      "runs/b01-queue_building-frozen-0/requests.stage-2.csv": "ac6e3281072265428e8117b5e0b73df91013c30ec63ce0f93477c1d0eb0df81f",
+      "runs/b01-queue_building-frozen-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-queue_building-frozen-0/state.jsonl": "4d6ba28486a4ebf53367a241b40525e7edb10f3d06fb36f9c4d149e751532c23",
+      "runs/b01-queue_building-frozen-0/verification.json": "ece9fdb86056222d80838aefb71e30fb5a572a270f0e2c81d3d5ed1d779ec0ba",
+      "runs/b01-queue_building-frozen-0/weights.csv": "7fe7b21b6f09d36eacbfd047c937dc803cde229b044d7d8d6430c426dc093bfa",
+      "runs/b01-queue_building-frozen-1/analysis.json": "80ad669b61d26f7c9828c563bb2b4a75104ba8b261573f0e9bbc375ecd06725f",
+      "runs/b01-queue_building-frozen-1/benchmark.log": "9503af28f33761a92bd6d343e9a756ba1b9f6fc65c28eaf09947872f937d6f76",
+      "runs/b01-queue_building-frozen-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-queue_building-frozen-1/controller.log": "8167c1788eeb265b97c1b1a7ee5d884c17f38912ccc8521200495580c5fa8417",
+      "runs/b01-queue_building-frozen-1/integration.json": "c809a89a97504b6b218493a1bd77c538c11a88d77c7956db4a04d19a1d9e15ed",
+      "runs/b01-queue_building-frozen-1/manifest.csv": "9dc8895877404119b6c73441a7f4a341ac484e2b4681a699218a78bc4db818c4",
+      "runs/b01-queue_building-frozen-1/manifest.json": "12ea50ea3d542e5d49927d772061784f58a3506b5c321813ff0c9e28fe229233",
+      "runs/b01-queue_building-frozen-1/requests.admissions.csv": "625a9498a6e3ec33702a460091c8399ad3da496eeb491f3c942c4d695e737eb3",
+      "runs/b01-queue_building-frozen-1/requests.arrivals.csv": "a7a68cdf8a2a09ce6236cf29e854ffbdd95a442c37e3eb2f532249f65b1c0290",
+      "runs/b01-queue_building-frozen-1/requests.completions.csv": "75ceadf9746e4148d704eb961e83cbafda6d1d10c7d59c9020df38c86a3eb9b7",
+      "runs/b01-queue_building-frozen-1/requests.csv": "026cdf425ffda8a7b9ef5cb1e500f658cb216f5703eee6717acf9573eebd6072",
+      "runs/b01-queue_building-frozen-1/requests.observations.csv": "80ff1ccaaeca095e176279c2d61968e6a03d9a93e20aa52ecde1d6e2c6702117",
+      "runs/b01-queue_building-frozen-1/requests.stage-0.csv": "67681d58d926173ed57805c5346c851a919b0e9b2641ace5d00b777275c41e4d",
+      "runs/b01-queue_building-frozen-1/requests.stage-1.csv": "571e4dc61c56c435cdf39f132cf74c6870adc0b22527dd083e74f40f2fce6699",
+      "runs/b01-queue_building-frozen-1/requests.stage-2.csv": "b327abe684284195c1f75c8b2a8d564b2c0f1b9ee77bab7d19c47e8b3089f0c5",
+      "runs/b01-queue_building-frozen-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-queue_building-frozen-1/state.jsonl": "19fa49d70b70e1f63d8c244f54b79e21ff34cb9e24caf36d4764dd9590d04b8c",
+      "runs/b01-queue_building-frozen-1/verification.json": "bd12cca6e0783748b79c207397bf31b0e8fcae4c878f0cbf6f93ddda02e48bea",
+      "runs/b01-queue_building-frozen-1/weights.csv": "f77d0413a28807dd10eb6ec57bf1e7b9a92a5fd096b1732112146f31d755cb60",
+      "runs/b01-queue_building-frozen-2/analysis.json": "0843388f3a5db8c5ca0586ad7374fd1597cf28f91eac5e25948c22e2be5d23b6",
+      "runs/b01-queue_building-frozen-2/benchmark.log": "1ce3255679b2bdf5a5f1a3306732750d8200262f66d10a7a814da5ecea5d5d22",
+      "runs/b01-queue_building-frozen-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-queue_building-frozen-2/controller.log": "a7f99cb74c4d0d2613de1a655a93564b80b8b64b62d8b023a9dc3a6470e3c265",
+      "runs/b01-queue_building-frozen-2/integration.json": "bfb19544c92b616c934cbf8527056edd77214f7086dcb74d822e2d174bfa710e",
+      "runs/b01-queue_building-frozen-2/manifest.csv": "9dc8895877404119b6c73441a7f4a341ac484e2b4681a699218a78bc4db818c4",
+      "runs/b01-queue_building-frozen-2/manifest.json": "12ea50ea3d542e5d49927d772061784f58a3506b5c321813ff0c9e28fe229233",
+      "runs/b01-queue_building-frozen-2/requests.admissions.csv": "b6b6488de6386d5e2cab0c24a141538bc4ecbcb753fd581c7715af011ce4b356",
+      "runs/b01-queue_building-frozen-2/requests.arrivals.csv": "7b6e48fbbd09efb70ef8290a4873da17160d85cf213b7c1f874b31e09a311591",
+      "runs/b01-queue_building-frozen-2/requests.completions.csv": "f32fec0ed66421edcc9353cef57ad3cfa04c818dbc4aa7d9d6bacdcb84fa0c7e",
+      "runs/b01-queue_building-frozen-2/requests.csv": "d425f478564e3eb5d311bb93d7560292e52761a9f38583c22309047ba8155ded",
+      "runs/b01-queue_building-frozen-2/requests.observations.csv": "f2dce1c4624a3e705c97174e26728cc4209e5fcec9d9df4b264217427aa87fcb",
+      "runs/b01-queue_building-frozen-2/requests.stage-0.csv": "0f2f032de7152feb7676a4411e545d16221d186386d404199e49f3ecfc160ab8",
+      "runs/b01-queue_building-frozen-2/requests.stage-1.csv": "63e24446f3fe1069ef40b58722f134abd66839706218df9794a048bf01027eee",
+      "runs/b01-queue_building-frozen-2/requests.stage-2.csv": "a12b94bbe4270149fd7e862be31e092f77eef59d1b5a64a6dcaa46c580c83347",
+      "runs/b01-queue_building-frozen-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-queue_building-frozen-2/state.jsonl": "ea442d0facec712d10da50e44bca3eab92c3da1241680a82bf5ae36d14fc1e96",
+      "runs/b01-queue_building-frozen-2/verification.json": "1c23ee4fe062b85605b60cbb168e220f14a22f7196235ffaffce7d10bde6d0a2",
+      "runs/b01-queue_building-frozen-2/weights.csv": "5d9a8376e9d875d208c26baaa1ff4aac440dfa56dadae058391303b34465af4f",
+      "runs/b01-queue_building-frozen-3/analysis.json": "4ee8bced3f5fb2428009fec8090be08a76ac7b755e83edd1c3a890293c63cafb",
+      "runs/b01-queue_building-frozen-3/benchmark.log": "cbb072148aabc820634b43bb24d98cd198f59ddb8136a3726b2d71ecc31ff8c8",
+      "runs/b01-queue_building-frozen-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-queue_building-frozen-3/controller.log": "3caf5591fc1a3f68d14769a7c627f1befc9afd286a9131710e93751197d4b2a0",
+      "runs/b01-queue_building-frozen-3/integration.json": "3de70d58e581f4913586a7b92e3c7d8e3850c424912e3f50f9c29d989ef5a607",
+      "runs/b01-queue_building-frozen-3/manifest.csv": "9dc8895877404119b6c73441a7f4a341ac484e2b4681a699218a78bc4db818c4",
+      "runs/b01-queue_building-frozen-3/manifest.json": "12ea50ea3d542e5d49927d772061784f58a3506b5c321813ff0c9e28fe229233",
+      "runs/b01-queue_building-frozen-3/requests.admissions.csv": "1adf1f299e543068b9985795f7d8aac3da09ad70093af3f75eb63eaf717b644d",
+      "runs/b01-queue_building-frozen-3/requests.arrivals.csv": "5280ae537e05d4d8b4c043940b85f4c30a1b5783e589384f013ad268f7401fb5",
+      "runs/b01-queue_building-frozen-3/requests.completions.csv": "1181d8c8617513dc3edf7abe6a60ce161268dbf93d15b83fe21435c90627f159",
+      "runs/b01-queue_building-frozen-3/requests.csv": "d7a8729e51f63a9959b4dbc9205bc31b94ba9933be193f36c874cc2be37b0af3",
+      "runs/b01-queue_building-frozen-3/requests.observations.csv": "1d78566027ad976b4bd84e55bc6fa83e25352f0ed177777f3c3d7cfe3e2d5807",
+      "runs/b01-queue_building-frozen-3/requests.stage-0.csv": "5a65cb1926762467ccd820684d638b897d4f7d6a4332f36e1d309d48fbe7aaa1",
+      "runs/b01-queue_building-frozen-3/requests.stage-1.csv": "19caa183f3274382d28b3d3ed9e1c2e5d1c8ea3e26879214289bd34cc73726ea",
+      "runs/b01-queue_building-frozen-3/requests.stage-2.csv": "e1915f66542de8cc37c7dcb942081c8e4f07e3559737a268c4532737c48c76f7",
+      "runs/b01-queue_building-frozen-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-queue_building-frozen-3/state.jsonl": "5618c7ae668d47f9428258511a673f573ad41e21d51a6e2adafd1ca28e4b30bb",
+      "runs/b01-queue_building-frozen-3/verification.json": "676c37d0027e23ac1c32a39f02bd4f2a065ac11534fd8b4e5a3f31c9d42ecf80",
+      "runs/b01-queue_building-frozen-3/weights.csv": "730f1b5facb86526b72f78a130a97302f0c9420277e2a9cb5af75c6e6f866488",
+      "runs/b01-queue_building-static-0/analysis.json": "7010909d9ebed25d8067c744dc3033fa4988572af6ed6e86ed899ed379f849ce",
+      "runs/b01-queue_building-static-0/benchmark.log": "1038cc564b331b60f75328ec778434150c782943271552d0e0d315ca3b7b990d",
+      "runs/b01-queue_building-static-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-queue_building-static-0/controller.log": "28f49e5eea21342a36dad9e8241123c64f7320203c4fa8c18623e81b6e023499",
+      "runs/b01-queue_building-static-0/integration.json": "586bff4b26833b9eecb4f16114ade59a355cb2d9a6295d2245bbf1ed08d865fb",
+      "runs/b01-queue_building-static-0/manifest.csv": "9dc8895877404119b6c73441a7f4a341ac484e2b4681a699218a78bc4db818c4",
+      "runs/b01-queue_building-static-0/manifest.json": "12ea50ea3d542e5d49927d772061784f58a3506b5c321813ff0c9e28fe229233",
+      "runs/b01-queue_building-static-0/requests.admissions.csv": "98266998a8652d0e8f495c2e0dc1ad2678745363866258be4129dbf50ec41d53",
+      "runs/b01-queue_building-static-0/requests.arrivals.csv": "bf9bed53a17747deb39c0f3a59bf2739ba4dd7bc62f5947537cbad3cf5351ffc",
+      "runs/b01-queue_building-static-0/requests.completions.csv": "7a794a42046a5efb6fe502cba663e462a17359c7fcc0166bfa455492170080f1",
+      "runs/b01-queue_building-static-0/requests.csv": "c5cdcc7b7a36e932d68f01559e2eb2f8c77ee750670631493b42f2458fc0900b",
+      "runs/b01-queue_building-static-0/requests.observations.csv": "7341763ca75d4537533085c9fc590623879b68cbaa7e127ae3be48edf8030cf4",
+      "runs/b01-queue_building-static-0/requests.stage-0.csv": "dcc92c9b2fab7a7ae24ba9bf5bb502bc73d37e03242d342ebd029cf2ebaddb41",
+      "runs/b01-queue_building-static-0/requests.stage-1.csv": "3dc19ee5d0eb8422eaf0eace299da1ed2da3806f095c03bce3be81b5f1bbc6f8",
+      "runs/b01-queue_building-static-0/requests.stage-2.csv": "d420e45f7f1e9d942f1b031b01587942f3e0e717ecd1a2aec80b5f5ae2c81883",
+      "runs/b01-queue_building-static-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-queue_building-static-0/state.jsonl": "eee32c7175af0de0e97ab26a9393b0f0b13b68edd3016c89f7933c3f1db23c7d",
+      "runs/b01-queue_building-static-0/verification.json": "c93fefe1f73bdbbeb885bfd07a77fa4ecbbdf02bacf148edab05f2b805a2396f",
+      "runs/b01-queue_building-static-0/weights.csv": "b5a1ad32f9bc73c78877a66fb7d581abf9c1963e5c406721747fc6d22e33a86a",
+      "runs/b01-queue_building-static-1/analysis.json": "71cc23a738370f2485d89874befaacaf0f7da1fb192455d4636406daab5a2f26",
+      "runs/b01-queue_building-static-1/benchmark.log": "a21a1fbc40671da803913f038b6bcce0047edc1178626e8f7b0e3926ca72213f",
+      "runs/b01-queue_building-static-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-queue_building-static-1/controller.log": "d6b399e810220e00fcf432d75ef5798bb35c259bea62297940d3e4acc2e8ef28",
+      "runs/b01-queue_building-static-1/integration.json": "7cd87801e55d2518f0d550097628262949335792fd22436820a6c4018ea066d3",
+      "runs/b01-queue_building-static-1/manifest.csv": "9dc8895877404119b6c73441a7f4a341ac484e2b4681a699218a78bc4db818c4",
+      "runs/b01-queue_building-static-1/manifest.json": "12ea50ea3d542e5d49927d772061784f58a3506b5c321813ff0c9e28fe229233",
+      "runs/b01-queue_building-static-1/requests.admissions.csv": "23f76e92d786626049a9e89c4767a4e2e7eaa0d8021235e0401798d1d2d56f37",
+      "runs/b01-queue_building-static-1/requests.arrivals.csv": "25b063b0a4b4986fdfebe73050c3943bf2f3bb7064fb1596475b87ac2f09e6de",
+      "runs/b01-queue_building-static-1/requests.completions.csv": "937441ec5a9b82d378b9bde540678c0ee7faa33d03798b82c980caef4f358ec7",
+      "runs/b01-queue_building-static-1/requests.csv": "d30faf6a7ce0909fdf0fc8c80831a6f273694e437013c538933ab017da4d992c",
+      "runs/b01-queue_building-static-1/requests.observations.csv": "eb356f1ed418e78b1977ec4fd8ff6390357dcfe8ead2ca032cf6b3e7b02feb54",
+      "runs/b01-queue_building-static-1/requests.stage-0.csv": "4749219646d0cfbe92d505f278c6650f4dfaabb7ff8fcf886c615beebe9cfc1a",
+      "runs/b01-queue_building-static-1/requests.stage-1.csv": "5c8c5aa7fb738a682c34e7b1b73eccd6771e004afebbb1d59147dfce00e4a886",
+      "runs/b01-queue_building-static-1/requests.stage-2.csv": "5b29832fc9db1d920a0712f2ba8307c82b91eef35e515dd57f04e006e22f0ff2",
+      "runs/b01-queue_building-static-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-queue_building-static-1/state.jsonl": "a9bc7cb60b38367fa74058fb793f45fc702830b23ed0b39ae15cf7e7207de6ac",
+      "runs/b01-queue_building-static-1/verification.json": "08299eeb61bbaad23ef17c8e37acc07b2e92df3eaaf479356991bbea850a0ff5",
+      "runs/b01-queue_building-static-1/weights.csv": "58f607de7e679e2b71aece3b05182465e97a03b28d2970b22556cd9f1cbb5f65",
+      "runs/b01-queue_building-static-2/analysis.json": "8e030c8ace87e8d922cb693242905ad7b62f64d6bce5580a666df4cfcbc8ff93",
+      "runs/b01-queue_building-static-2/benchmark.log": "393db0160ca83c4bd16f1817057ff0fb99848587b586a4af8bf352d66f4eab3c",
+      "runs/b01-queue_building-static-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-queue_building-static-2/controller.log": "20b0f4bcd82032b573a7a6e1ac56051a6b466b203446671d2f18dbc875872b6a",
+      "runs/b01-queue_building-static-2/integration.json": "f1b1b61ee76c89ea509dcabbf2310fc24e3537b94533c85e8ddfabad62f0e872",
+      "runs/b01-queue_building-static-2/manifest.csv": "9dc8895877404119b6c73441a7f4a341ac484e2b4681a699218a78bc4db818c4",
+      "runs/b01-queue_building-static-2/manifest.json": "12ea50ea3d542e5d49927d772061784f58a3506b5c321813ff0c9e28fe229233",
+      "runs/b01-queue_building-static-2/requests.admissions.csv": "4157d53d08bd2dd9431afca0e1e973891f8d2858c03d0dcc7b02f48f67eb6ee2",
+      "runs/b01-queue_building-static-2/requests.arrivals.csv": "b0bc581ccbcbcd24dd23a2b234550ffa5ed0951a1479b31eecde1665a20b7904",
+      "runs/b01-queue_building-static-2/requests.completions.csv": "75da7df05c75a5bf51203deac271198affb142a3a4804f3933d5bb641eb01223",
+      "runs/b01-queue_building-static-2/requests.csv": "bf088d8a662991034d1cd2e9ee653b8ce2af4bde18145b9354a5c48bd619e6d4",
+      "runs/b01-queue_building-static-2/requests.observations.csv": "2c005a8d202845396423123410f85024101f399261a4d7f2c74b7ed0bddaf082",
+      "runs/b01-queue_building-static-2/requests.stage-0.csv": "b7bf57993fa6db3e25870cea7aabb4c6e5cd63cfe52e51d464262807d2e990c4",
+      "runs/b01-queue_building-static-2/requests.stage-1.csv": "bef13e0058a3d28dd8b858508d1c93fae2e12cce2bad8f2d4634e4081d8e24de",
+      "runs/b01-queue_building-static-2/requests.stage-2.csv": "a33d76677a74a6197a445ef317af75b26bf417a2e5d7d6cd36441fdc2de3006d",
+      "runs/b01-queue_building-static-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-queue_building-static-2/state.jsonl": "dea72ae249510f18ed6f7d0876c5f5e124022213413b452a3116390b26bd5b37",
+      "runs/b01-queue_building-static-2/verification.json": "bb2e456b6cf99cdc6da618c2164407396b216688bd23114243577fade6fc81f2",
+      "runs/b01-queue_building-static-2/weights.csv": "de25db5895c718b79b20e0e96ff2868ee7ed3c857c2ea45cb0a7358bc9cd0aa0",
+      "runs/b01-queue_building-static-3/analysis.json": "9b1ba1f8066a0288e9924fd9887f2d1e00a61b7646886b4d1cbeec82d2434338",
+      "runs/b01-queue_building-static-3/benchmark.log": "11fd4e02d93b3e760f1c9db07cf41b0452b0c4a430901636cd5582bb269b635d",
+      "runs/b01-queue_building-static-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-queue_building-static-3/controller.log": "70d548d780b16c29b95dc3c9921b22e3eef09004cb094f30045b498331c6f98f",
+      "runs/b01-queue_building-static-3/integration.json": "64889dd99b40c3141b265031e21b1bb612dd2e2026863f4bc21fdf0fc37687bf",
+      "runs/b01-queue_building-static-3/manifest.csv": "9dc8895877404119b6c73441a7f4a341ac484e2b4681a699218a78bc4db818c4",
+      "runs/b01-queue_building-static-3/manifest.json": "12ea50ea3d542e5d49927d772061784f58a3506b5c321813ff0c9e28fe229233",
+      "runs/b01-queue_building-static-3/requests.admissions.csv": "053560edf772dc037fefb0efebee103b646c4a50fc002f096e18e579da3d4900",
+      "runs/b01-queue_building-static-3/requests.arrivals.csv": "7d83d42e2060bf58e4093b55416f1d964a2c046bb038e769febc8061be4369ca",
+      "runs/b01-queue_building-static-3/requests.completions.csv": "8f83eb4762787aa86de70b1ee511845d2aece17d4212ab8f0ad048f104bb32d6",
+      "runs/b01-queue_building-static-3/requests.csv": "0d392087ef8fb61b71e9cc53bdd528d23d1dbd6f18ecd60332a06557eda71090",
+      "runs/b01-queue_building-static-3/requests.observations.csv": "833600ca44783a72f713435061ca5f5b0e8cd4597b62b552664bc8416f2a2b2d",
+      "runs/b01-queue_building-static-3/requests.stage-0.csv": "9d34d6bac2a7c2ea98c5ff8c0fb2a7b3942bdc1d102edd56fe32d4bc459dba19",
+      "runs/b01-queue_building-static-3/requests.stage-1.csv": "d16ba4a4c0b4fe0b24f5c262682a418d3e5d3f3ace5d6828419d0138a116d666",
+      "runs/b01-queue_building-static-3/requests.stage-2.csv": "18932da350b656d79b2f53d3bfbcd3227cd9a1453b78314520754752921546ab",
+      "runs/b01-queue_building-static-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-queue_building-static-3/state.jsonl": "5009279f45f231f4a0a22580a88a69113e21c52191de2985c52bd1b1f51b63e4",
+      "runs/b01-queue_building-static-3/verification.json": "f9377a819dfd7a09ce0ee77725bc9ca89e4568dc72b84db88441d82bebf2668e",
+      "runs/b01-queue_building-static-3/weights.csv": "161e529a011a2cf87406721a326e995217787bc768c239202fd7ec74002030c0",
+      "runs/b01-quiet-frozen-0/analysis.json": "be6491e4536d8b8bbb52c26ed775b464a6fbea15f672af16de487382d02ff752",
+      "runs/b01-quiet-frozen-0/benchmark.log": "016b7daf8858fc4cf9372baef11174a180bdfa6a7a302ffd2f1e6617b9ed1e96",
+      "runs/b01-quiet-frozen-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-quiet-frozen-0/controller.log": "177805c88102d5ebe27bc85496f764335f07eab2be6f35f4c64fdcf3101a632c",
+      "runs/b01-quiet-frozen-0/integration.json": "acfc58bed42c59ba243957deef26be55277e6761df10aded4d1a7bba63757e10",
+      "runs/b01-quiet-frozen-0/manifest.csv": "03587008ce38feebccfc064a4023ca21fbbed9be627788a9c480dd175051a6fc",
+      "runs/b01-quiet-frozen-0/manifest.json": "ff489db79f9fa7a9d039c5c30a24f460bc512ae6eb3d26b082499a7417faed1e",
+      "runs/b01-quiet-frozen-0/requests.admissions.csv": "6a827276397349fac14fe27561bed5082dc7be7a32182645005d9090b53ace4b",
+      "runs/b01-quiet-frozen-0/requests.arrivals.csv": "16b81fe1cd26dbd2f21bbc1d53ff107163e35c47c61b371589d3197dce74c22c",
+      "runs/b01-quiet-frozen-0/requests.completions.csv": "0be3a367e85e5e1d95aa891816c796764d04ff4f3ef4288fbd26b3fc251ea178",
+      "runs/b01-quiet-frozen-0/requests.csv": "96e6a05570baa7660929654614275690b593b4f8ea0a11ad5e7791c8700b5a22",
+      "runs/b01-quiet-frozen-0/requests.observations.csv": "1aecadb323158532e152325541bef9b5fa1c171a094975844fa0f4e9733e1a26",
+      "runs/b01-quiet-frozen-0/requests.stage-0.csv": "083a1ebe005ddcaa0a94e5f2b271115cc1d314b1e6904ba1e838e61a2626de1d",
+      "runs/b01-quiet-frozen-0/requests.stage-1.csv": "31f8ff3053abf9cf88d14fa131036b70e4db2f943135ebc2298bfc047626ee96",
+      "runs/b01-quiet-frozen-0/requests.stage-2.csv": "dba3c78d74c440322c0874d6bc4cc491b7061137cf9417a03a0ce2a4d9c2e7e0",
+      "runs/b01-quiet-frozen-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-quiet-frozen-0/state.jsonl": "aaaa73ba864fd90abd2fd4d8a5aa48a4a8cfd0f8272e4a6f2787212220caef9a",
+      "runs/b01-quiet-frozen-0/verification.json": "4e864d28d12094181b629277b3fc1d0c0fb9612d7ef073dd2547742342d9bc6e",
+      "runs/b01-quiet-frozen-0/weights.csv": "bc6e3c87ebb493d853b25240fe9ee11612644a4dbdf69dcea0b72cadee858501",
+      "runs/b01-quiet-frozen-1/analysis.json": "08a59412d590ab87d15904f6afaa33473e5cb299068cca6de1b498c6ccb8a996",
+      "runs/b01-quiet-frozen-1/benchmark.log": "33c403692989da74da2128a0389749b3b0423b9979a6e0ef11d13c268df84ebc",
+      "runs/b01-quiet-frozen-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-quiet-frozen-1/controller.log": "0e63d83f9b883237a96df15e1dee2de03486f014409a5573d673c610339151d8",
+      "runs/b01-quiet-frozen-1/integration.json": "aefb7e0b1ee4dc32b277b529c14dc48edeaafb3e57af5d4b2ada877d92724138",
+      "runs/b01-quiet-frozen-1/manifest.csv": "03587008ce38feebccfc064a4023ca21fbbed9be627788a9c480dd175051a6fc",
+      "runs/b01-quiet-frozen-1/manifest.json": "ff489db79f9fa7a9d039c5c30a24f460bc512ae6eb3d26b082499a7417faed1e",
+      "runs/b01-quiet-frozen-1/requests.admissions.csv": "1b9bca35880bd9fda6d4b7678247467e9c892a667c783a53fbacaf168fe50e99",
+      "runs/b01-quiet-frozen-1/requests.arrivals.csv": "1ba006ae92d9ebf9764dba86dfb0c9012e4e0291ecd0efe7c8ac65868ac1ed22",
+      "runs/b01-quiet-frozen-1/requests.completions.csv": "a93b3c1a448ce19107c7e49c89d66bf454f558f84f14605764ef56b8fa75e3cd",
+      "runs/b01-quiet-frozen-1/requests.csv": "691762e129cef891d362a79ff5bc78f44862cbb07843ec39bef8b9a5d3c56a0b",
+      "runs/b01-quiet-frozen-1/requests.observations.csv": "f88b2f3c2d6b50bcc66fdd250d0e7b7f7c0aa7d6dd4416f5d7e8fedfe29bec21",
+      "runs/b01-quiet-frozen-1/requests.stage-0.csv": "26a697e6c1e2603e80a0f350d7c636614bc77bc627c35787dac6277ea3bbe9db",
+      "runs/b01-quiet-frozen-1/requests.stage-1.csv": "45f3783088d909a5cd1fd20935316db661e49bee6fac823b2bad66b256d64c41",
+      "runs/b01-quiet-frozen-1/requests.stage-2.csv": "e5a0948e3e85b595ff67059c131ff3269e48b99c45f32ed35824e4ded2b18828",
+      "runs/b01-quiet-frozen-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-quiet-frozen-1/state.jsonl": "608c1bd0044e2ce107525bfd9a917f4794bf4e05092358e1568000be27470400",
+      "runs/b01-quiet-frozen-1/verification.json": "72e8d73bc8661da8d89f2961b64a26762b0b69a3e1001a4bcbbfa49bbd9c28af",
+      "runs/b01-quiet-frozen-1/weights.csv": "fcc92d438f9a4af0ac48a5d86c392f2e56aa7eb5a17b126fdfc420d2f0fa16af",
+      "runs/b01-quiet-frozen-2/analysis.json": "0258109e6f59320f3ae759e98a1bc61369e44fc61f6fd5f33fe4b54685240779",
+      "runs/b01-quiet-frozen-2/benchmark.log": "3d80ac2b7860267f86034e7603f3139072d18d96a356689a09bc6adbfdffbb93",
+      "runs/b01-quiet-frozen-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-quiet-frozen-2/controller.log": "68b36c7ed3c96a2ade5e2a8fc997b6896ca0fce373afc765e6dfd3e6b78595b2",
+      "runs/b01-quiet-frozen-2/integration.json": "71d65437d5c3951cfecea4d533af02f24deca3e774f2971f49c469eafb677777",
+      "runs/b01-quiet-frozen-2/manifest.csv": "03587008ce38feebccfc064a4023ca21fbbed9be627788a9c480dd175051a6fc",
+      "runs/b01-quiet-frozen-2/manifest.json": "ff489db79f9fa7a9d039c5c30a24f460bc512ae6eb3d26b082499a7417faed1e",
+      "runs/b01-quiet-frozen-2/requests.admissions.csv": "b14875fd2d436f92c96ee4c4f7b6631d6be34e154a3109faa56522e63d49bda3",
+      "runs/b01-quiet-frozen-2/requests.arrivals.csv": "0a32d3b9adbba3e30948a42f3cac1f66649d1bd903f79e8c625668ed976338c9",
+      "runs/b01-quiet-frozen-2/requests.completions.csv": "ab2c2161adb05600c229b2e186b59c320b2f92dba7350c46d2610759a216deaf",
+      "runs/b01-quiet-frozen-2/requests.csv": "c44c95d624c09d6a1dc11d47b2bdb019f339ffbabb2bdd5ed3f5c68030b5fedf",
+      "runs/b01-quiet-frozen-2/requests.observations.csv": "0feb335d47df5b44aa6347bec92214bd7d1b2c301027bcdf04369c1e1d227ce9",
+      "runs/b01-quiet-frozen-2/requests.stage-0.csv": "71c979d469554333ea00807e7fcb145226c2ae65da322f3bbf31162d4b5232a3",
+      "runs/b01-quiet-frozen-2/requests.stage-1.csv": "1158552fc49b888721795c64323873643799c87755e4186d66992750b1ce6cd1",
+      "runs/b01-quiet-frozen-2/requests.stage-2.csv": "01a04392edb71a4361203f3b0c9f40a9d7d0ee59ea2a97d9bb1446a6396c134e",
+      "runs/b01-quiet-frozen-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-quiet-frozen-2/state.jsonl": "18eece4f707aa6655e8719c07a7260d575bec6fa7dd935214740c303013542c0",
+      "runs/b01-quiet-frozen-2/verification.json": "c95752536839c5814910ee5ca99b0c8689b597a83b8ab74aa8492279579989e7",
+      "runs/b01-quiet-frozen-2/weights.csv": "b4ea7d4175a55e2c323c092d126a29bd5f78da36a05b415e08368006a9442c9e",
+      "runs/b01-quiet-frozen-3/analysis.json": "f2b0cfbeaae8485456c0af3027855036b285cfbf30a8add711edcf5d493dab41",
+      "runs/b01-quiet-frozen-3/benchmark.log": "726a42fa2e66dbe24179befdbcd5026bfd001d2265fd736e52e132d7494f30eb",
+      "runs/b01-quiet-frozen-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-quiet-frozen-3/controller.log": "50546f19ca80560f0b76d2dffdef8df1187a5494e9eeae452729f35c363160d6",
+      "runs/b01-quiet-frozen-3/integration.json": "c101604a72b28d843b73a792cdad1107d4fe16e47569f4014761bcdf5faf9f13",
+      "runs/b01-quiet-frozen-3/manifest.csv": "03587008ce38feebccfc064a4023ca21fbbed9be627788a9c480dd175051a6fc",
+      "runs/b01-quiet-frozen-3/manifest.json": "ff489db79f9fa7a9d039c5c30a24f460bc512ae6eb3d26b082499a7417faed1e",
+      "runs/b01-quiet-frozen-3/requests.admissions.csv": "8621ec52c88874e045514db057eb4a88225a4bb34c36e7ba18b8e18977e12d71",
+      "runs/b01-quiet-frozen-3/requests.arrivals.csv": "1330170041f7ab6db77bc8c01c2825d3e311a4cb8501ed26514d2aec87415912",
+      "runs/b01-quiet-frozen-3/requests.completions.csv": "7b155da002b5f4279cb62475c58c4dea7a3087dc682b11214ee0f9493fb736e0",
+      "runs/b01-quiet-frozen-3/requests.csv": "8b6966eb69dfcb6a8be86575d65b542f00f97914a0cdb4c5265b1dcb3a3fb87a",
+      "runs/b01-quiet-frozen-3/requests.observations.csv": "a9cf2c5d5a691e1051df09a5181a3842513920f62c1ec59223ce9398e4528681",
+      "runs/b01-quiet-frozen-3/requests.stage-0.csv": "e0e46ea29e280ee245464aea47d27a16dee060eccc5a1db784f49afb2b996022",
+      "runs/b01-quiet-frozen-3/requests.stage-1.csv": "6e4db83fa9370e5b7696ebfef92932d75d8cb2d6248d83b0287ca8c13258cacc",
+      "runs/b01-quiet-frozen-3/requests.stage-2.csv": "3b558c1de604a27ddeb1f5dd6fe34a62ae52260d0c17295a83eb2158d5be8084",
+      "runs/b01-quiet-frozen-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-quiet-frozen-3/state.jsonl": "4a7b072c059c9d4f2728d3a79f22466b12efa4a6991f33e12a7577d350d03182",
+      "runs/b01-quiet-frozen-3/verification.json": "8199bc8617a7c9c67cfe7921e671ee11ef016352942fa44203615935d8f1d1f2",
+      "runs/b01-quiet-frozen-3/weights.csv": "a753e456d319702619dc4bc6e7f61a260be1ffa2a86b01cb9359d6ece01b8ccb",
+      "runs/b01-quiet-static-0/analysis.json": "d1308da8e54d9de627d9b4b4527b55e0e1886fdb84865ea60cde6b87538531a3",
+      "runs/b01-quiet-static-0/benchmark.log": "1ef5141afbc09960e186dd7b3597565471960c260adbd5961d3cede43c0a062a",
+      "runs/b01-quiet-static-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-quiet-static-0/controller.log": "39baefa4888d65bae33d63308228c338d00ae223028338a3b820bdc8104cb4ae",
+      "runs/b01-quiet-static-0/integration.json": "24143ad442bf7d8d331af92a05a11889823822c2c6b07b36f0c2c901b02a2d47",
+      "runs/b01-quiet-static-0/manifest.csv": "03587008ce38feebccfc064a4023ca21fbbed9be627788a9c480dd175051a6fc",
+      "runs/b01-quiet-static-0/manifest.json": "ff489db79f9fa7a9d039c5c30a24f460bc512ae6eb3d26b082499a7417faed1e",
+      "runs/b01-quiet-static-0/requests.admissions.csv": "7ba652ae3b5ee2609f7fae957e7306839e4fff68888a25456bbb1cfa2fe37068",
+      "runs/b01-quiet-static-0/requests.arrivals.csv": "802289943c078767ff1f9a2e2e87363a4cb7a197f76ea97b104e95669d1c66bb",
+      "runs/b01-quiet-static-0/requests.completions.csv": "b4e5218122c293edfdefba6c6608d1480a778621440bbfe11ec6f33169a55aa9",
+      "runs/b01-quiet-static-0/requests.csv": "7d74c970755dc358bb9a1e6ae73b2935103937fad95e36347b2b2b7f6f291f4d",
+      "runs/b01-quiet-static-0/requests.observations.csv": "0eb580087ad298c69d76d8a62be8420496ba97e7a810f292c32c1c583e50c8a4",
+      "runs/b01-quiet-static-0/requests.stage-0.csv": "5dc70712f0a9b3e628fbea7ff7997b91de5529835e243b6ecf2f8032413967dd",
+      "runs/b01-quiet-static-0/requests.stage-1.csv": "c374086f1a85d0dad47d2f6f65376b6d7fece481ddceb0e84ca0470407e2f54f",
+      "runs/b01-quiet-static-0/requests.stage-2.csv": "0159e93dd4bc05b6f51011a65d868e102cdd99244e2c5dd067e753b4e87b6d20",
+      "runs/b01-quiet-static-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-quiet-static-0/state.jsonl": "96bd973e3bd78e679350b17bc19eb168750f144951af19499fc661f59f960ce4",
+      "runs/b01-quiet-static-0/verification.json": "2cb18839211c664783094ffc634be1729e5ea550a3752396295dd17b3bd7d44d",
+      "runs/b01-quiet-static-0/weights.csv": "7d9b4f76acf50e4158e1f9916d3d14279a2ab41e90f0164c36e1d73ad1915174",
+      "runs/b01-quiet-static-1/analysis.json": "382677b6e99cc971a6e43fb6408e009f370c46adb1369d11ab80ef39b5860505",
+      "runs/b01-quiet-static-1/benchmark.log": "e20ceceb80d5433a506e348bd4ef84b81646575befdc957ad8b32ae2d8fb221c",
+      "runs/b01-quiet-static-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-quiet-static-1/controller.log": "5853b4ecc800a9a2800df47ea6f5a5006973b88d0d11e4dce9b380f5358133a7",
+      "runs/b01-quiet-static-1/integration.json": "eb8fc3d8d5cffa971dc22c10785db140f7cd45583574d7a2c0bce3021fcb83e7",
+      "runs/b01-quiet-static-1/manifest.csv": "03587008ce38feebccfc064a4023ca21fbbed9be627788a9c480dd175051a6fc",
+      "runs/b01-quiet-static-1/manifest.json": "ff489db79f9fa7a9d039c5c30a24f460bc512ae6eb3d26b082499a7417faed1e",
+      "runs/b01-quiet-static-1/requests.admissions.csv": "c59e8e4aa6601a0a0a810710df632704b59e938af00c8a2a84aac67c1ede24ea",
+      "runs/b01-quiet-static-1/requests.arrivals.csv": "5b2619d7b926be42129f2abb039b5a1851571f1522bf7fa94693184d649864d3",
+      "runs/b01-quiet-static-1/requests.completions.csv": "5d79af4d692a79930072a05c8ff32bb67d6265cb88bf5a74251931036a53e19d",
+      "runs/b01-quiet-static-1/requests.csv": "3d9e222a405a5ee854d343bb726041c0924310122e24d6988f9bb9c725853206",
+      "runs/b01-quiet-static-1/requests.observations.csv": "659bb5c597d490809ef47f0140979f2e70a688a17ed4ee6f8b5f95459912262b",
+      "runs/b01-quiet-static-1/requests.stage-0.csv": "549b4db05a01f21f680572dca486ed29b609d6720a9e1890d7059648b82e2e3d",
+      "runs/b01-quiet-static-1/requests.stage-1.csv": "ce5425605f75cf20d6fd67d5075302748f166cca36f628642a5868dcfa340e04",
+      "runs/b01-quiet-static-1/requests.stage-2.csv": "9842ae276480d4783759f3c652655a89c12d540409b7ec8bc3cc6ce5a80ce8ab",
+      "runs/b01-quiet-static-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-quiet-static-1/state.jsonl": "b8f67d7ee0cdf4404939e46419a4714e7d0bb88c391bd4da62c2d7c99caa9438",
+      "runs/b01-quiet-static-1/verification.json": "9e10fc899abaa3d65142e64ce9367fb50a1b5a1dbd839ca82ba33788a8105fa3",
+      "runs/b01-quiet-static-1/weights.csv": "11f1e79c4c586383d744506969b457ac057231e7dcb3e6e05ad593597da7bd76",
+      "runs/b01-quiet-static-2/analysis.json": "0008781707e933735a3137fdf9f0fc70682647f2d447babd07526f007805c86d",
+      "runs/b01-quiet-static-2/benchmark.log": "1a579fbe98b116b707509f5053026a468d6735b14ca0b49b3eb417bb1bb86dae",
+      "runs/b01-quiet-static-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-quiet-static-2/controller.log": "6e49bcdcdc11f5c4c52fb206eca8adb83c75e64c00de0f1e8f2b39028ee372c1",
+      "runs/b01-quiet-static-2/integration.json": "a110a5efd302bde2774af776ed6611929cc64d5ee0f511a17a15fc07e548f52c",
+      "runs/b01-quiet-static-2/manifest.csv": "03587008ce38feebccfc064a4023ca21fbbed9be627788a9c480dd175051a6fc",
+      "runs/b01-quiet-static-2/manifest.json": "ff489db79f9fa7a9d039c5c30a24f460bc512ae6eb3d26b082499a7417faed1e",
+      "runs/b01-quiet-static-2/requests.admissions.csv": "6e3df90b8f23f56e9afb3de7aa66b2a6b5af20f7f4a8be24d11089be57096338",
+      "runs/b01-quiet-static-2/requests.arrivals.csv": "22b6bf676a805bf177603fc3200ba672b8198d8b47a4350812416aefe0cdb628",
+      "runs/b01-quiet-static-2/requests.completions.csv": "bab1581f9937c77395b0c31bcd4cd23bbff66c0316cb190aaac63b0e9a207b11",
+      "runs/b01-quiet-static-2/requests.csv": "a03f04bb8eea010d0e295a0625c0f63cdec2e987d06bededf09dd451f3472864",
+      "runs/b01-quiet-static-2/requests.observations.csv": "2b5e79ec6fad9c5d0e056ace171e6d75dd95bab7cacc0780e261b59e32597dd4",
+      "runs/b01-quiet-static-2/requests.stage-0.csv": "ecfea7a9c2a6a9af10892c78422459227f9cb70bbf890dd88ecbefc6941412d0",
+      "runs/b01-quiet-static-2/requests.stage-1.csv": "2493424ac662a757962b2b4fb2f8e6445cbe9a812c8cd02e0809d6392eb6d438",
+      "runs/b01-quiet-static-2/requests.stage-2.csv": "ff110b1eeb5ccffc5d2b253a209a2fbbe8ca0990188320d3b3f9c258eaccf5ab",
+      "runs/b01-quiet-static-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-quiet-static-2/state.jsonl": "f1af4860e60edb21c138cf2f0b10ba6c1d07619f3665362f12c664a162c5a477",
+      "runs/b01-quiet-static-2/verification.json": "afce4c14bd225cb09252bcbe4491769580ac691df03206be4106c84568a325cf",
+      "runs/b01-quiet-static-2/weights.csv": "e7b4b7ef6454a247720ee146e440260624eda83558d779e85544556330ecafb3",
+      "runs/b01-quiet-static-3/analysis.json": "811018289fabbdb519a64498d87a088e2093a4dd37b8322a3eee74017528b967",
+      "runs/b01-quiet-static-3/benchmark.log": "fc8d4006e032881d119b415e2e94a56c112398ca4bbbaf2afb08ee4e6849e47f",
+      "runs/b01-quiet-static-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b01-quiet-static-3/controller.log": "ac36490e1cd853ad15851bfbb3d82476010d819f4c4ea6ec51076fcfb1a1073e",
+      "runs/b01-quiet-static-3/integration.json": "22138c558a69d14d9f72cfa7904aae363ef5699bd8fa726d0ad817b78bdb4101",
+      "runs/b01-quiet-static-3/manifest.csv": "03587008ce38feebccfc064a4023ca21fbbed9be627788a9c480dd175051a6fc",
+      "runs/b01-quiet-static-3/manifest.json": "ff489db79f9fa7a9d039c5c30a24f460bc512ae6eb3d26b082499a7417faed1e",
+      "runs/b01-quiet-static-3/requests.admissions.csv": "d26700d3644673668e3b87be9b8bb1cf50da02163755b30bb54663f572c3574f",
+      "runs/b01-quiet-static-3/requests.arrivals.csv": "184fe6177264bb18a8be8ee4e45f899b28bafa48c9e7cd55b928f9f6198e7dfa",
+      "runs/b01-quiet-static-3/requests.completions.csv": "8dc455a396ae7b50c3145a81a1152d340ac1e18ec0956cb79c292e3f00cd9490",
+      "runs/b01-quiet-static-3/requests.csv": "a9817b57f32df9f50e7acd3f2bfb782b069a2275f656b5fbd61db965d56b0140",
+      "runs/b01-quiet-static-3/requests.observations.csv": "926cfb4c17958911cdc54d4b48cb7796e64ca5d338c387e04ae6899a34123d2f",
+      "runs/b01-quiet-static-3/requests.stage-0.csv": "8de5ec5c55e9839ef35012028c3fb442e469f6c80e2ae3edc1e93983840789d6",
+      "runs/b01-quiet-static-3/requests.stage-1.csv": "b882ff4b254da0fdd314e9cc9445c632bf28fbf76dbbf2001cd0ee2d48ce5d7d",
+      "runs/b01-quiet-static-3/requests.stage-2.csv": "6c667eda5d08109f54e65ed903afcd67859cbcef895ff606b726a529b2180d56",
+      "runs/b01-quiet-static-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b01-quiet-static-3/state.jsonl": "e160bb93ce4079adb49ce6c01d08c9106c9bea3e8b1c3121d2c69af15fa8130b",
+      "runs/b01-quiet-static-3/verification.json": "59edcf17407945b8c3a394b269c24511ecaca0046c014ffa9e87b3bcb59a804b",
+      "runs/b01-quiet-static-3/weights.csv": "d2cf24bf7713a78d4418219769d918be250657d6ab4cf4cdfe7cc67bf08ec5a6",
+      "runs/b02-contended-frozen-0/analysis.json": "4ecfdbc10eb5d34dc55de66427d86ea9b9e789e8e1f29a77202eee3d7614fc4b",
+      "runs/b02-contended-frozen-0/benchmark.log": "dbde45de45eae422dc0aa8f591f47f228a3e0fb736c0c4b5f586e18f06fa5c8c",
+      "runs/b02-contended-frozen-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-contended-frozen-0/controller.log": "24a49aa29862fd3126dd0dee2bc2dd6c8bea5ada0b335c9cb1bf3bfc0ff4ead7",
+      "runs/b02-contended-frozen-0/integration.json": "1b8a9a0cf4a33a0bc97248cc654b1e965dd6c5e1e28e55e466f18d385d36f024",
+      "runs/b02-contended-frozen-0/manifest.csv": "2d84867d0bb4b0354b396ce68263d04c3fe99f322865ff7d72df22a1fb4519d0",
+      "runs/b02-contended-frozen-0/manifest.json": "b4d021e3c0ced805c37a67c67a0e937c9d278d13cfc82baf49ea08d78f508a2f",
+      "runs/b02-contended-frozen-0/requests.admissions.csv": "f30e61b96d1761289237a3bf44ccee2eb4e46ea0c9ba8b06c3f1ac9f8525203f",
+      "runs/b02-contended-frozen-0/requests.arrivals.csv": "db7fda391c6808c0f9110a4ba7e4dab6f37e00ae33d574f636f2155dcfecb2c6",
+      "runs/b02-contended-frozen-0/requests.completions.csv": "cee58a8be9a2e9100c1e324c04eec00f0ceebb9bc6c0831b29dde4844e811397",
+      "runs/b02-contended-frozen-0/requests.csv": "710a02ce41ab2493f90045d0dca8e4fe6a504836c79d5b34615d8b0ec26cd977",
+      "runs/b02-contended-frozen-0/requests.observations.csv": "fd9f1f811c0d58b7610c80d7bc6d69f7aff7b1df4bf2da4b90b5c4760317e6b6",
+      "runs/b02-contended-frozen-0/requests.stage-0.csv": "df7c55a16da8548056f16fd0d84fb89d85d3bb6503069cc3d0f3662a3c079ed8",
+      "runs/b02-contended-frozen-0/requests.stage-1.csv": "4fa596140f3ce1cd45e6961e732d71a49bc8c729f660d80e599915261740dda7",
+      "runs/b02-contended-frozen-0/requests.stage-2.csv": "6447c6689db82b7870ee394492ef2735fb67c2ef6f2b98802d13f0ad9bd3495b",
+      "runs/b02-contended-frozen-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-contended-frozen-0/state.jsonl": "a0d1ccf3c279c13876a81d3ecfedbc18305de25efe55a1ce671077f474f76cf3",
+      "runs/b02-contended-frozen-0/verification.json": "5c4465086f7633c3ba450f1fe2c7f50228131f52d70a4cb0ab5290d943d404d8",
+      "runs/b02-contended-frozen-0/weights.csv": "9cb6b57732062cc7fa6c379894f3b37c577fdcf938c997e65529004fbe871b21",
+      "runs/b02-contended-frozen-1/analysis.json": "dc7756d7aeab565ea337fa92c5738238c054a79a8195ab706d2b4dec1d20454f",
+      "runs/b02-contended-frozen-1/benchmark.log": "93e5b534524319169d737e4bd5d37876066608037c4edf4b72971162321e28b0",
+      "runs/b02-contended-frozen-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-contended-frozen-1/controller.log": "f1365beaae5db87251278c45f15e906cfa5e034004c1684b154b73e54fd63c8c",
+      "runs/b02-contended-frozen-1/integration.json": "1fece3bde1af0916cc5b9e0d4637bbfffedf17c40f494ad22f3b5a8932475371",
+      "runs/b02-contended-frozen-1/manifest.csv": "2d84867d0bb4b0354b396ce68263d04c3fe99f322865ff7d72df22a1fb4519d0",
+      "runs/b02-contended-frozen-1/manifest.json": "b4d021e3c0ced805c37a67c67a0e937c9d278d13cfc82baf49ea08d78f508a2f",
+      "runs/b02-contended-frozen-1/requests.admissions.csv": "a73385886be6efbe5b3401ffd30514c37a91e1f55019f815bf02930a4b62cd23",
+      "runs/b02-contended-frozen-1/requests.arrivals.csv": "2a277e2c34eef1386730c65b9f0baf388cf3026ac63e98dfa4c554e2ec4c055a",
+      "runs/b02-contended-frozen-1/requests.completions.csv": "658aed36bd68c9b02bf6004abd8e764fd891c1ca47794f9ef686811b53beffff",
+      "runs/b02-contended-frozen-1/requests.csv": "dd80418b2d2fbe2832964d81ee07beed1aa9cf7b61bdc762ec06e494ccf67c54",
+      "runs/b02-contended-frozen-1/requests.observations.csv": "77d759f53215802ff0fdcd1cfaa08fd11599b019d4f0fbfeeaf02bc703231604",
+      "runs/b02-contended-frozen-1/requests.stage-0.csv": "671acb9e4c945aa05870dcace1f034b9d31b4b616411c7fca4f46af6ce20c6e2",
+      "runs/b02-contended-frozen-1/requests.stage-1.csv": "4024ad606ad36af1b5d23ffee8716d27fc4ad7cba9f5540af082ae6f0e8813a8",
+      "runs/b02-contended-frozen-1/requests.stage-2.csv": "95c95be74f92e62ce86bdd3a9996f9e57ff7bcca30da6013cf521c0615de9d6f",
+      "runs/b02-contended-frozen-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-contended-frozen-1/state.jsonl": "877500ef240293047be50e3e98c950d5c6c096cf2991ef83eaebf70864fa0dd3",
+      "runs/b02-contended-frozen-1/verification.json": "44b1bd9d6e146c75bfb46851946f1f3f60d2f82bb5872df1b1c01c6f1d6c0ba5",
+      "runs/b02-contended-frozen-1/weights.csv": "34dce0e855271de2bf651ae81254873b064f32a359f299a575173a33edb0b4f8",
+      "runs/b02-contended-frozen-2/analysis.json": "62020bd86fd850fd4b85b838c0dd760f6e8c1c6a082e5da30959bf7572812696",
+      "runs/b02-contended-frozen-2/benchmark.log": "9ad56b1bc5c250b5ed54287b160cef645db2b23ec87791485cbe57e974764d52",
+      "runs/b02-contended-frozen-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-contended-frozen-2/controller.log": "b1758a98a78dbe12324411f20bf54282e5a6bfc1d4516e2be4eb477f7635b28d",
+      "runs/b02-contended-frozen-2/integration.json": "94a03f4ff5834dee16bc1efb93531c79c11eb11fecd9d4f866d88593854909fb",
+      "runs/b02-contended-frozen-2/manifest.csv": "2d84867d0bb4b0354b396ce68263d04c3fe99f322865ff7d72df22a1fb4519d0",
+      "runs/b02-contended-frozen-2/manifest.json": "b4d021e3c0ced805c37a67c67a0e937c9d278d13cfc82baf49ea08d78f508a2f",
+      "runs/b02-contended-frozen-2/requests.admissions.csv": "5a5f7b70d1c1c1fee4ba6725d795f4bf035806816e10f323723071e396985592",
+      "runs/b02-contended-frozen-2/requests.arrivals.csv": "72522fe6b98a68e60985659afdaf11a177fd1f3b9b5ef7dac53be3c57aed421d",
+      "runs/b02-contended-frozen-2/requests.completions.csv": "a60c64cbca7981c07e33d77ff52a8f66e851fb9941714c640722da14d71363f6",
+      "runs/b02-contended-frozen-2/requests.csv": "f6265709264ad0c9fb242ef7b30ef903b914cc9e2bfb42d3ad699cd65839cc4e",
+      "runs/b02-contended-frozen-2/requests.observations.csv": "548bf25a63cfb80f00e1fe69db759074637babff33d96125e862ccdc7f6b3a03",
+      "runs/b02-contended-frozen-2/requests.stage-0.csv": "a71b966d90901179cb1f09fbe08c1c83f73e49578a39cfa905e5992c1f66e482",
+      "runs/b02-contended-frozen-2/requests.stage-1.csv": "361771941591e6dd4834d54439ca3853e1c8362afec44acdc8c7749bbe32ad19",
+      "runs/b02-contended-frozen-2/requests.stage-2.csv": "10ac1a1c509e579578af7b91727c976669b1266f8773b4c1a15c25f733faa739",
+      "runs/b02-contended-frozen-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-contended-frozen-2/state.jsonl": "8b40271f93718ca7c1279a90c94e707c992a9776c6d84949fe239725a8df9134",
+      "runs/b02-contended-frozen-2/verification.json": "bec6ff0f4ff77305dd9d6adfbef513024bf14d82af793556367de2b466af9dd7",
+      "runs/b02-contended-frozen-2/weights.csv": "1c8e9a1810b86496542852213ca9806e41e2e4ebec0b28fee4287e7276bdc6b7",
+      "runs/b02-contended-frozen-3/analysis.json": "ba1c0af01ffbf8a9430247a12a53d74a12da0ff47575cb416153d988a0a10194",
+      "runs/b02-contended-frozen-3/benchmark.log": "dba3a254b139b7a86ef77567be36f228861061cf5d360dba42a404cd0baa7306",
+      "runs/b02-contended-frozen-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-contended-frozen-3/controller.log": "d465ff9650b8dc3869372802eb98551556eebb66bad3d07fa4bc4c5b6ca8fe92",
+      "runs/b02-contended-frozen-3/integration.json": "70a5a7dc392f5b69954b6d2fe48dcd35fd80109493faa1ea260ef83f5124dbbc",
+      "runs/b02-contended-frozen-3/manifest.csv": "2d84867d0bb4b0354b396ce68263d04c3fe99f322865ff7d72df22a1fb4519d0",
+      "runs/b02-contended-frozen-3/manifest.json": "b4d021e3c0ced805c37a67c67a0e937c9d278d13cfc82baf49ea08d78f508a2f",
+      "runs/b02-contended-frozen-3/requests.admissions.csv": "11ab58ad00cbb81110888309a634f2fbaa3f8285202e81b7b52116a9d21f5127",
+      "runs/b02-contended-frozen-3/requests.arrivals.csv": "577d714d7c7440000e450a7d624884f39b11e278fbd1c02a29a626364a667680",
+      "runs/b02-contended-frozen-3/requests.completions.csv": "e5aacf0b056d828a5a9b147c335518ba110befe4345dd2a6d916b30bb8a69ad5",
+      "runs/b02-contended-frozen-3/requests.csv": "ad9852703d7c1544a5793c61a5ef8690adc1ea24d8b63b7d291d80f67b8b49be",
+      "runs/b02-contended-frozen-3/requests.observations.csv": "f431a772334e5a140c856645625671281aaf69fe5e577c277eb848c4a2ffe05a",
+      "runs/b02-contended-frozen-3/requests.stage-0.csv": "eaa390b9bed3eb82e18e23c385a8176ae75f56ef379e2f33d3f4f2f65e88f699",
+      "runs/b02-contended-frozen-3/requests.stage-1.csv": "e191e7d2a73e7c2b635725a6d706fbfe10289c29f58ce5e0b2b315702bfafa68",
+      "runs/b02-contended-frozen-3/requests.stage-2.csv": "d5d6b6eb74d1122b8905985f8165c130c0c14834969c33ab0d36423547cfe0ad",
+      "runs/b02-contended-frozen-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-contended-frozen-3/state.jsonl": "bd11ad4117d60e7d87b2238d71c96512ab092fff39f1b7eebd8b99bb8c798651",
+      "runs/b02-contended-frozen-3/verification.json": "ff1499add6b9252699cc868abae634c03731b83f1355640a8dc2a3789e8b21ac",
+      "runs/b02-contended-frozen-3/weights.csv": "be9477b14bab66edbb04e5897e939200f4a33ef5316f2a38224f2bdce59c940f",
+      "runs/b02-contended-static-0/analysis.json": "1b673477b12fb4af46bb5e14d8eb4d5b0c51b520a38d3f956bdc4c8e7d010013",
+      "runs/b02-contended-static-0/benchmark.log": "327c3eabe2729f1df5ae03fd25090ab39f6df01e0914a6f33135ba50578891ce",
+      "runs/b02-contended-static-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-contended-static-0/controller.log": "baf176b4d97edf8e2409fe465c13b3aed4e488e3d7a948d91ece51938fa082dc",
+      "runs/b02-contended-static-0/integration.json": "bc999cbd8879a23b6567d0735c9228db1730f8a55d726e3c5de73d4391c6fa02",
+      "runs/b02-contended-static-0/manifest.csv": "2d84867d0bb4b0354b396ce68263d04c3fe99f322865ff7d72df22a1fb4519d0",
+      "runs/b02-contended-static-0/manifest.json": "b4d021e3c0ced805c37a67c67a0e937c9d278d13cfc82baf49ea08d78f508a2f",
+      "runs/b02-contended-static-0/requests.admissions.csv": "263e3506441e54df3fcdc64de86b44e4f1f1eb1b4da48abe7695964ab149ed8d",
+      "runs/b02-contended-static-0/requests.arrivals.csv": "a2a9705a785f7e3d69ae82b778daa7977a90b0c7b9956d01fb93766e84ff178e",
+      "runs/b02-contended-static-0/requests.completions.csv": "f2ed6c6cd4c6ff2f2cbb4b3f7e8a38df439486bfa9ac6d0a432450baa3ec4c22",
+      "runs/b02-contended-static-0/requests.csv": "af415439dc24202875e0ad2692e67f8f102f9e1db8a404d40dc4559e775781b7",
+      "runs/b02-contended-static-0/requests.observations.csv": "4e5b94e6a2213a2736037f0d2918955bc5c18561ef787f0440654f4df7d0b81d",
+      "runs/b02-contended-static-0/requests.stage-0.csv": "6d70d95ad5abd8f64110429432b5d292b7bad47eaa0ec7e4267a2789f8fecf5b",
+      "runs/b02-contended-static-0/requests.stage-1.csv": "a387efff89378c312038515396a558785112e49dbf9c8f658302a70c80b27462",
+      "runs/b02-contended-static-0/requests.stage-2.csv": "7fe26a69342a11ee132e25ec12375073f3cd19ac66dbf5840bac0ef85a945e74",
+      "runs/b02-contended-static-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-contended-static-0/state.jsonl": "d6ba3287122cd8b353da9f042c8eff26898c9b4a2fee23625916addbf7d6cbac",
+      "runs/b02-contended-static-0/verification.json": "851afb9e6ebb6702a17cbb509bb4eb6e1c4ffb9c7da6ee9e76e2805b053d411d",
+      "runs/b02-contended-static-0/weights.csv": "ac625bfa2b4d9d9a5641820802b39bfa6cd52fb054253489d8e7d34762d5cf89",
+      "runs/b02-contended-static-1/analysis.json": "9b962ade838ce516a76a52073f3d4035ae20011ce41e388008b45fb52fb6eb9d",
+      "runs/b02-contended-static-1/benchmark.log": "c8371e88ea1ca858894062492a9dbcd88c97d1ebca46f02bb1e330e16af67c7c",
+      "runs/b02-contended-static-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-contended-static-1/controller.log": "55eaf21f5af5d1e43ca55397a2d8787bfef9fdc702a7cc93f588762be0d15f37",
+      "runs/b02-contended-static-1/integration.json": "e414ba993cc7c5a9ec8bba26224f46269d13752320743098e8614c5eecf36de6",
+      "runs/b02-contended-static-1/manifest.csv": "2d84867d0bb4b0354b396ce68263d04c3fe99f322865ff7d72df22a1fb4519d0",
+      "runs/b02-contended-static-1/manifest.json": "b4d021e3c0ced805c37a67c67a0e937c9d278d13cfc82baf49ea08d78f508a2f",
+      "runs/b02-contended-static-1/requests.admissions.csv": "602caf276e3acf377fff5f4a9d5d48077d23aff36bd9a97985b27fe03ee9f86b",
+      "runs/b02-contended-static-1/requests.arrivals.csv": "dfede761b322399143e57121d1848528744d3835051ae363727d834a3a44122c",
+      "runs/b02-contended-static-1/requests.completions.csv": "3037d70eaae26a51d17ab7737df851b4fa4be12832243304abc17a99243917ed",
+      "runs/b02-contended-static-1/requests.csv": "2346b149d17552cbb11d871e3a07f2965688d7e966bf78f5dcb882ef077a8dc6",
+      "runs/b02-contended-static-1/requests.observations.csv": "7ca1f57b406567f3077b2e63bc45debfb1d57e0cfeb131f1e7a49c201b600719",
+      "runs/b02-contended-static-1/requests.stage-0.csv": "65ed3d7ff2caf70501ec208173dd98008bed6c696a68449e1471ecf58aebcb79",
+      "runs/b02-contended-static-1/requests.stage-1.csv": "8f64497749b5e26aaa16b5798089afd0428ffb31ca3b6d8aafda4ce25d581015",
+      "runs/b02-contended-static-1/requests.stage-2.csv": "222e99fe8b6b1b8334c586fb6728819611ce2eb17998f9e9a49148ed761a399c",
+      "runs/b02-contended-static-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-contended-static-1/state.jsonl": "20fb2e1cb52320a8e363b866ad9029b71565a6dc8d4a927ccbd389bc22743b5b",
+      "runs/b02-contended-static-1/verification.json": "bbfbecf65f7f028a3ddd4c32c6d34cccb9e2d05cf749a82ede53e2cff4851b5b",
+      "runs/b02-contended-static-1/weights.csv": "833b7371cf976869a9bdcc9d1c3f7b1cb94e5a5610d4dd4fdda083bd3ca32010",
+      "runs/b02-contended-static-2/analysis.json": "d67f0230045ba247ac25b5298e53ace20b99b229788ed1a97f43ec2c7aa469cf",
+      "runs/b02-contended-static-2/benchmark.log": "f07e1903bbe9ce1e23512e230e9157b5ce97d542c90c98fe75f9f38befe932b4",
+      "runs/b02-contended-static-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-contended-static-2/controller.log": "504423f5518b4f34173623e53c5688af08c66c6dc26c84ac46c3dbd69d74e213",
+      "runs/b02-contended-static-2/integration.json": "8f4a4a6ca184300243776304966e99a0ab24c418aecbb6c5074bba34bb0da0bc",
+      "runs/b02-contended-static-2/manifest.csv": "2d84867d0bb4b0354b396ce68263d04c3fe99f322865ff7d72df22a1fb4519d0",
+      "runs/b02-contended-static-2/manifest.json": "b4d021e3c0ced805c37a67c67a0e937c9d278d13cfc82baf49ea08d78f508a2f",
+      "runs/b02-contended-static-2/requests.admissions.csv": "6feeab3b35e25992fed5b63461725fa2525ac51afec083606f6046d58c8718ee",
+      "runs/b02-contended-static-2/requests.arrivals.csv": "4ac2a0b5d977a698a32e49b88e5e0c85cdfec93be4eecb26141b2d2f8223c178",
+      "runs/b02-contended-static-2/requests.completions.csv": "638f14d2ff7f2ac8eaebec8e5fa9fd951cb2c985eef16a2a2728dfc646ac177d",
+      "runs/b02-contended-static-2/requests.csv": "2ead34c6b5074146b451b9bd871d7c33a06664bd55d5cb2f841859c5c090ca35",
+      "runs/b02-contended-static-2/requests.observations.csv": "15db8c2c1708f9ee68c038f46b29b0b5ebb51c399ba21bbe942664bb2a3ead41",
+      "runs/b02-contended-static-2/requests.stage-0.csv": "d05bafbd60d501c99052e5e67cf89645a5c3bb450932074fece0213152c60488",
+      "runs/b02-contended-static-2/requests.stage-1.csv": "f2b9668854b2dbd1d9b5ab655227e4728357059e339eb70324fbbffa0e7fa27b",
+      "runs/b02-contended-static-2/requests.stage-2.csv": "38bf73ec6b49199eff813decef0084068655bbb4180ce12b64bf95124aeddeb1",
+      "runs/b02-contended-static-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-contended-static-2/state.jsonl": "2882412e2be5ab980bcae338e2c5301c01e0d1a69497f5e4e813fc132c91dbab",
+      "runs/b02-contended-static-2/verification.json": "ca80fa5d99fd1935100bd31bc031330c7ec68fdcf182cf08367b677552f9573e",
+      "runs/b02-contended-static-2/weights.csv": "324a09baa3062efacf2aa91147d831a44a12c0f62a7e6089246f2af28c0b4ebe",
+      "runs/b02-contended-static-3/analysis.json": "7084816a66e0cd618cd91cd3e32818f203a21037b772d30c62d56d11b61a7ac8",
+      "runs/b02-contended-static-3/benchmark.log": "afa68becb3f65bd6308b0ec3b48157bf67e2016b3af69455628cc02c211bcd4c",
+      "runs/b02-contended-static-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-contended-static-3/controller.log": "99805066aa627d5cd52d922e12862db07867b4702b4c844bf09461e4d916303e",
+      "runs/b02-contended-static-3/integration.json": "416d214e89b52c4c12b0d650fab17371a3dcfc6c6a71d8c073c30cd6052906be",
+      "runs/b02-contended-static-3/manifest.csv": "2d84867d0bb4b0354b396ce68263d04c3fe99f322865ff7d72df22a1fb4519d0",
+      "runs/b02-contended-static-3/manifest.json": "b4d021e3c0ced805c37a67c67a0e937c9d278d13cfc82baf49ea08d78f508a2f",
+      "runs/b02-contended-static-3/requests.admissions.csv": "71d6c3384b4f4afdda008e6191a3c1e22da5afa1d170233ea59ea7b98669c979",
+      "runs/b02-contended-static-3/requests.arrivals.csv": "7866179db215b52d03f0e955d09afa82e4cd0400bb1969850f4f38d5645c273e",
+      "runs/b02-contended-static-3/requests.completions.csv": "9ff43bd149189fdca2b583a3776004d1b1422f889894a6a6f512c4aa554e86e3",
+      "runs/b02-contended-static-3/requests.csv": "b74fc99d8a09e8cd877c3786431a4808ea540a6adf422753e6a41583dff23d6e",
+      "runs/b02-contended-static-3/requests.observations.csv": "721357ea82e04105b6e581e164532f02c351fde9ce149be8db9049de7f18e3b3",
+      "runs/b02-contended-static-3/requests.stage-0.csv": "14c45d902028fee1d1024acb09c9da74dd373b3ad1271eb1b06bb494ef916ac6",
+      "runs/b02-contended-static-3/requests.stage-1.csv": "e6c05ab23fa7c0512a16c9b5ae648d4971087ba6fa4a080825fc266e49669924",
+      "runs/b02-contended-static-3/requests.stage-2.csv": "6a517713e811b068554d8e2420de9d94142717bff291c88f57bfc43185049651",
+      "runs/b02-contended-static-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-contended-static-3/state.jsonl": "8799cb69d69aff89dfbab42e72653ea826da0d708785cb91f5b7c6ae8578ff59",
+      "runs/b02-contended-static-3/verification.json": "b81eb0b65004b5aa40d4e4d24f32b5edb3455f5641fd5176009a65bd5aaaf946",
+      "runs/b02-contended-static-3/weights.csv": "b323f2f4a4a45253bcf6321d6056c83eefc5b1ce6045c9f10279459b40c66649",
+      "runs/b02-queue_building-frozen-0/analysis.json": "baca78dbc89c3a3c6c493d7cb84d6911fe45816d8d94d9e1558b089d2f721e3f",
+      "runs/b02-queue_building-frozen-0/benchmark.log": "1e2430cf6673360c87de4b0375997d1929dec3570968f0c85813c6d4f7154193",
+      "runs/b02-queue_building-frozen-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-queue_building-frozen-0/controller.log": "653fee9396af8e6d621f55a140e0ec7ee9aa3f1b93007b3eb572139ba749bce1",
+      "runs/b02-queue_building-frozen-0/integration.json": "80275263d0d5cd255e63eb795764c9c67e479ded664d03eda9104784432f28ab",
+      "runs/b02-queue_building-frozen-0/manifest.csv": "a85ca47a6e6a4d2a2f6e7b43c5638ab87c0932e7e47245d218368436fe87e363",
+      "runs/b02-queue_building-frozen-0/manifest.json": "7b8030b69d53e9e7fc038cc9cc8b65c85182645ebba55c896525f95dc2b8f62b",
+      "runs/b02-queue_building-frozen-0/requests.admissions.csv": "528691f3ee07eafb1a69842a7cff3e3315c2a9357bff030b9bf7d2455b56655e",
+      "runs/b02-queue_building-frozen-0/requests.arrivals.csv": "a73f16d3fbaef9bf956d6eae3edb58b719147eeb66751fdbb05d1d2f28506d0a",
+      "runs/b02-queue_building-frozen-0/requests.completions.csv": "943818e3b387384934c93d6e968eda64dd043efcd3a539f88ab78826771df6e3",
+      "runs/b02-queue_building-frozen-0/requests.csv": "aa7aca62d9e52207ab05b7a6f53e350dc1f320f32b888055dcda068451355dff",
+      "runs/b02-queue_building-frozen-0/requests.observations.csv": "b1f679ed8994af59ee003919e01a4024a54c1ecfe1e06f252b16367a8e46786d",
+      "runs/b02-queue_building-frozen-0/requests.stage-0.csv": "be86420f23cb4bb10fc0a1939e1eb241826815e08601ef7396131aafed442659",
+      "runs/b02-queue_building-frozen-0/requests.stage-1.csv": "613121e88f58b17d0ca3d39c54623a681f4944250de3bd7c6ad2726442fa53ae",
+      "runs/b02-queue_building-frozen-0/requests.stage-2.csv": "fc2df1ae53813c623448d0f219bccb88479e41add840457688f578957f282ad4",
+      "runs/b02-queue_building-frozen-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-queue_building-frozen-0/state.jsonl": "4288b4b4ce088e51101bf852b7555831f7b6fba7c29c50d7ed6bbae6a3b50747",
+      "runs/b02-queue_building-frozen-0/verification.json": "2df4c574ffeb4bb43e5042190b6a9566c3e89c875645cc38101a4b20422db55f",
+      "runs/b02-queue_building-frozen-0/weights.csv": "4c5eae1d608834cac9c0335c12d5d6456460912090de7c0655962cb0ca8827ad",
+      "runs/b02-queue_building-frozen-1/analysis.json": "c5ca700cf1adecc3ce0e56fc61cac9de4eb189dbe77bc6dcb2b84bc64547954f",
+      "runs/b02-queue_building-frozen-1/benchmark.log": "00afca79844227ea8e91f62943481af4c57a43131a133b8dff1cec873faec929",
+      "runs/b02-queue_building-frozen-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-queue_building-frozen-1/controller.log": "686e1c5939713bd6fbd4aee50794516b4f828fe1694cd338b96c71f7aff00037",
+      "runs/b02-queue_building-frozen-1/integration.json": "6f6fefa1730569e0f4348fda3a2b88103e4a450d088c93d8e7cdb057c6a5f955",
+      "runs/b02-queue_building-frozen-1/manifest.csv": "a85ca47a6e6a4d2a2f6e7b43c5638ab87c0932e7e47245d218368436fe87e363",
+      "runs/b02-queue_building-frozen-1/manifest.json": "7b8030b69d53e9e7fc038cc9cc8b65c85182645ebba55c896525f95dc2b8f62b",
+      "runs/b02-queue_building-frozen-1/requests.admissions.csv": "515ae0cc8f34b1102f0705dfab176118c795a95fc2b8d50affc7b7e2886766a1",
+      "runs/b02-queue_building-frozen-1/requests.arrivals.csv": "939a9a02e9fae8ac4c1a7b37d2079b773ea55479b5fdc3e4738f6d5f290a3231",
+      "runs/b02-queue_building-frozen-1/requests.completions.csv": "e3933687f13bb4fdf5f8b190fa18790cc5951390642f1491005fb184bfd99a03",
+      "runs/b02-queue_building-frozen-1/requests.csv": "3761fb0a3f9c25d9fe399f6fbd13e7ce93b61feccc1c290108966151e820b9b9",
+      "runs/b02-queue_building-frozen-1/requests.observations.csv": "01714c815fb87079da16156d7bf91effcc424c8e77aa2c86638f9722b668f17d",
+      "runs/b02-queue_building-frozen-1/requests.stage-0.csv": "0d663edc55620c8b5346599ae4ff060c84c2c457e144cf575e9bdd9163a8e79d",
+      "runs/b02-queue_building-frozen-1/requests.stage-1.csv": "33d50c977cc79ffab08fda67cc5aaa4888ad2950f067f4a42df02983f3535f37",
+      "runs/b02-queue_building-frozen-1/requests.stage-2.csv": "2d30b6af842061400cabbd1c12b897e21f2ea032bdcacacdac53a32ff2c8d8e9",
+      "runs/b02-queue_building-frozen-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-queue_building-frozen-1/state.jsonl": "fabdb438e725e7455805dc38e3264550ad9a49f72d6438b5f5b6e5cf3324f558",
+      "runs/b02-queue_building-frozen-1/verification.json": "71e5395ae26a440020ad252f15dd1c18822f08c7b9b31922bebcb71999b316ca",
+      "runs/b02-queue_building-frozen-1/weights.csv": "591b79f7a82ee260fcfeabe1c1edbdb78853590cf3ba1e4e5b788adcdc89e09d",
+      "runs/b02-queue_building-frozen-2/analysis.json": "b58cbfddbbde9207c5e5ebfda941fbbb007a4eae377a9a1c72ceaf613aa6bc02",
+      "runs/b02-queue_building-frozen-2/benchmark.log": "7e97490f8713f3dbe7a270190a1c915e7dd9095d9bdcf1cbefb22116faab5dcd",
+      "runs/b02-queue_building-frozen-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-queue_building-frozen-2/controller.log": "f901b408c2a2aea51144e96bd91cc7f72287ed8cf8b33848a08fab710be95011",
+      "runs/b02-queue_building-frozen-2/integration.json": "5a155926ea3cb0c53bc51fc46e3fa1e004cda998538d0330dfe769cfcaaa2025",
+      "runs/b02-queue_building-frozen-2/manifest.csv": "a85ca47a6e6a4d2a2f6e7b43c5638ab87c0932e7e47245d218368436fe87e363",
+      "runs/b02-queue_building-frozen-2/manifest.json": "7b8030b69d53e9e7fc038cc9cc8b65c85182645ebba55c896525f95dc2b8f62b",
+      "runs/b02-queue_building-frozen-2/requests.admissions.csv": "df976f7260ab5024e8e805d4a9297ef3fbf0d973c4445de046d2e714a95f219f",
+      "runs/b02-queue_building-frozen-2/requests.arrivals.csv": "56d0afdf944da4811b7d385f409ae7d237f47f5fa9c96e4a35ac8d06acfe20ae",
+      "runs/b02-queue_building-frozen-2/requests.completions.csv": "7c20c657ca695bb229273636762342ab03944114fc642e5f6c02359bc71edf97",
+      "runs/b02-queue_building-frozen-2/requests.csv": "6fba2d5dec4af65c73937d7e7fece8c61ebf3082c64d126d5e33a751082c0940",
+      "runs/b02-queue_building-frozen-2/requests.observations.csv": "b972abfa77d57d5c5f5248023d3aa77dbb798c81c5c54ecaf914851b5b16eab2",
+      "runs/b02-queue_building-frozen-2/requests.stage-0.csv": "42915308bb20dea4f432e2d67e382d3cf649bea26c3b2ff5bfe601e52b6ca551",
+      "runs/b02-queue_building-frozen-2/requests.stage-1.csv": "193204863ff2292a20563b4524c46a523a7fb3f1acef5e25f00e69b92a559ed2",
+      "runs/b02-queue_building-frozen-2/requests.stage-2.csv": "7ef44c4d4d0fd87de6eacd73d4e4c018460a632d566ca3432a56da4029695932",
+      "runs/b02-queue_building-frozen-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-queue_building-frozen-2/state.jsonl": "3f626aad55680a8d481d24cb4f5781a12fb3558ac205896e3449f9cc511bb26c",
+      "runs/b02-queue_building-frozen-2/verification.json": "69776ec4f047ff93213fb18b4ee642695f1d733b4b34ac778dafa09f73077034",
+      "runs/b02-queue_building-frozen-2/weights.csv": "cd3758433fa210ceb5e9a7c516aa74b5572d03fa66a294bbd1ad9749f6960c5e",
+      "runs/b02-queue_building-frozen-3/analysis.json": "42c16a89a65894bfe41eb2279fbf70f721caa0e2f72f598af2e8b619906b8770",
+      "runs/b02-queue_building-frozen-3/benchmark.log": "427222da4dc62bcd4fa1c42bee60ae5c517b658edb4bcfe71f77d9ad6edd2aee",
+      "runs/b02-queue_building-frozen-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-queue_building-frozen-3/controller.log": "b182ae6762430529f6b9560c6adaf63cf4118d805178e7f34a5c48f3e1c5c914",
+      "runs/b02-queue_building-frozen-3/integration.json": "60b54b3a537b5d4eb8f0dc000924089aa7adc3ba376b38bf2b09f990215f106a",
+      "runs/b02-queue_building-frozen-3/manifest.csv": "a85ca47a6e6a4d2a2f6e7b43c5638ab87c0932e7e47245d218368436fe87e363",
+      "runs/b02-queue_building-frozen-3/manifest.json": "7b8030b69d53e9e7fc038cc9cc8b65c85182645ebba55c896525f95dc2b8f62b",
+      "runs/b02-queue_building-frozen-3/requests.admissions.csv": "ec2d5a279b2eac5b3ed410bbdc77fdc6f6feff9d5e3bb5a3898a5ce3e70c423f",
+      "runs/b02-queue_building-frozen-3/requests.arrivals.csv": "ed75fe3b2e16a834be91f55e7a78a51ccc249b684c1f7f6724409562c700f4e9",
+      "runs/b02-queue_building-frozen-3/requests.completions.csv": "be567e1faf8a9331291ef2b8681bb538caa5f5199a66483d510bdc1e0d150ff1",
+      "runs/b02-queue_building-frozen-3/requests.csv": "982705cc52edf3d39fcc7dd032f43b8fa7570d342cb8742b945fb9b3728e4816",
+      "runs/b02-queue_building-frozen-3/requests.observations.csv": "38eca3a167539343450afe3766251eabfdd06a4c46210d50e3202b209854a919",
+      "runs/b02-queue_building-frozen-3/requests.stage-0.csv": "b2aaf833b2592358e032e2b6f2c8a2da6bb4acd1ccf43faccf41b4d6fdc77cfa",
+      "runs/b02-queue_building-frozen-3/requests.stage-1.csv": "7cefde1e18457e9fa578931c7caaa009698d961c36c9b2eeebc8408faa5b032d",
+      "runs/b02-queue_building-frozen-3/requests.stage-2.csv": "0a426384e59d8b8d79c0cf7ed205d04bb2cb41711d8e64f668809698d31f28d9",
+      "runs/b02-queue_building-frozen-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-queue_building-frozen-3/state.jsonl": "a32dfaaba380d0b5b1b15a01c363ccc80a1301c27844e46c1788005c50c7fd4e",
+      "runs/b02-queue_building-frozen-3/verification.json": "49ca60b931a5c5080aeb3013755e660646c10da7a071d931f718ccc68195d173",
+      "runs/b02-queue_building-frozen-3/weights.csv": "8bc43f6d29ef4dfe421a00b6669e7c73f0f34968400dfd7bbf2d8538fe72aab9",
+      "runs/b02-queue_building-static-0/analysis.json": "2ceffe45559b5a5e83c9ae6756474bd31f14bb11b338a1436cb79dca37d25664",
+      "runs/b02-queue_building-static-0/benchmark.log": "8df85dc0f0ef53429be0d9380ea4c3a21416bfd62cc2db8da2e3e70de029065b",
+      "runs/b02-queue_building-static-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-queue_building-static-0/controller.log": "c580dec9e87cf7c94d313674e4526ee1536e44c0a839560be6a02ff1dea9a14d",
+      "runs/b02-queue_building-static-0/integration.json": "4d1c540ef12f564523cb4315ffb04cd86321afef451ec762ddd54864fbbb1d66",
+      "runs/b02-queue_building-static-0/manifest.csv": "a85ca47a6e6a4d2a2f6e7b43c5638ab87c0932e7e47245d218368436fe87e363",
+      "runs/b02-queue_building-static-0/manifest.json": "7b8030b69d53e9e7fc038cc9cc8b65c85182645ebba55c896525f95dc2b8f62b",
+      "runs/b02-queue_building-static-0/requests.admissions.csv": "b991d6a7badac44ead472ec5f307d9b3a77979316154dfeea768e17a0607d00f",
+      "runs/b02-queue_building-static-0/requests.arrivals.csv": "29b65305a157329e2aef6f92e4c0987bac2ad26990c2af25d2b14267a218e0bc",
+      "runs/b02-queue_building-static-0/requests.completions.csv": "8c7434abbc3b5c3f0292bc9a69274c3675bf4ddf97c9be227c70f4cc799b95b5",
+      "runs/b02-queue_building-static-0/requests.csv": "b41d290d39d3bccdbcd2f36e024b6c27f2bd8b5ad1861126201a61d296010b3b",
+      "runs/b02-queue_building-static-0/requests.observations.csv": "787a550d7a2fae36a2ee59b88a2db1dd00783adf2240aab0cd754dd63e04bafb",
+      "runs/b02-queue_building-static-0/requests.stage-0.csv": "89cb351794086f4b8d6acbd722220ad7be798262d7faf574d3fe4ef9dcb18975",
+      "runs/b02-queue_building-static-0/requests.stage-1.csv": "9edc03015c3177246df5c5cdd2deaaff35afdad106ce3865ae9054148b16d5f1",
+      "runs/b02-queue_building-static-0/requests.stage-2.csv": "574732249196f3ce29a0e96cbf22d799d28d21b2c1960a4b848957a25a510850",
+      "runs/b02-queue_building-static-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-queue_building-static-0/state.jsonl": "fea51cb895c8a68d4f4a32c5fc97e2924c667e4d6b1cf37a049c9d0b67c3119c",
+      "runs/b02-queue_building-static-0/verification.json": "15a96b79d39f03c7df188c5344f3a6b0ce96f773eb210fea13cf5a934170fc04",
+      "runs/b02-queue_building-static-0/weights.csv": "8389945d53c86e8bf96e785c627e1eefda691f8531bb977a1ce6d88fa29b1922",
+      "runs/b02-queue_building-static-1/analysis.json": "89d63e68b0d79ced9e46acb7f0752ec26e3f31e594d7e1449813bed5a49e6ac2",
+      "runs/b02-queue_building-static-1/benchmark.log": "0041b94132af8d4528246c00573208d3759dc477401bf4730d37281b98ad8c14",
+      "runs/b02-queue_building-static-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-queue_building-static-1/controller.log": "a7c9cb84148d62adf474a4e8662402c329c6246bd813cd294c7652b97350c464",
+      "runs/b02-queue_building-static-1/integration.json": "ca076466cc81df49a73d6b3b116100ef06f29d40c9a0cc0606d8150ebade6587",
+      "runs/b02-queue_building-static-1/manifest.csv": "a85ca47a6e6a4d2a2f6e7b43c5638ab87c0932e7e47245d218368436fe87e363",
+      "runs/b02-queue_building-static-1/manifest.json": "7b8030b69d53e9e7fc038cc9cc8b65c85182645ebba55c896525f95dc2b8f62b",
+      "runs/b02-queue_building-static-1/requests.admissions.csv": "7f0583fcb7f1b26e32dedc9d22561bfb566adfbc32e1ad02bc4270038af2fc7d",
+      "runs/b02-queue_building-static-1/requests.arrivals.csv": "3491e13e5dd8055cba3e1cabfc39accc9b8ac2887d5a86c8d14be71963740f8e",
+      "runs/b02-queue_building-static-1/requests.completions.csv": "8c3bb6adff9625d39fa8dce81d9596f1e70201a899ef9b792f11e43c36460567",
+      "runs/b02-queue_building-static-1/requests.csv": "10dfff4b68f08b828e9b741ce4d58339e437c2911065950bdc19590766cf5c08",
+      "runs/b02-queue_building-static-1/requests.observations.csv": "52896ba6cd132c5cd8487b4d55105d657438a70465bc696eb1f870365c6a3baf",
+      "runs/b02-queue_building-static-1/requests.stage-0.csv": "4434e8062dfb63a85ca78c61f7026fcfccc2b037dffa97146dfd837c0e99aead",
+      "runs/b02-queue_building-static-1/requests.stage-1.csv": "fc17dbd8f8d4e6a44ede522c7514f020f48bb3c9fd2c341ca06eb9971f863387",
+      "runs/b02-queue_building-static-1/requests.stage-2.csv": "6c9f39a63e1748b5daaeed93fec0607c528e613b6ed53ed8d1282d43b0374184",
+      "runs/b02-queue_building-static-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-queue_building-static-1/state.jsonl": "b8d77ec1654358d2e0fb708a1629e1f9856ff92228935115c75056273bf703e5",
+      "runs/b02-queue_building-static-1/verification.json": "2f8c4bbc52c331a842f6ec35298f296be18cec314663d36a79ad6336d1c3b81b",
+      "runs/b02-queue_building-static-1/weights.csv": "0702a8e53dbe15822b1b09a96dde35741988976d7834d43ab24cc5960d92e698",
+      "runs/b02-queue_building-static-2/analysis.json": "784ad7cf1292e84473a757f7e7751f4c4edf94753edbd18817e45d8aa7c4f4ab",
+      "runs/b02-queue_building-static-2/benchmark.log": "2b20adcfda2806b389060781ad78baece37863b22cc133cc5312e6a1c625c0a4",
+      "runs/b02-queue_building-static-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-queue_building-static-2/controller.log": "d86d96a55709012dce437102fef32d46c726078c5c5bdb8181e269b9040b7e36",
+      "runs/b02-queue_building-static-2/integration.json": "61c3cef7284705a0fefed08e46be248f97f9b842595c85d643d171ca90e83097",
+      "runs/b02-queue_building-static-2/manifest.csv": "a85ca47a6e6a4d2a2f6e7b43c5638ab87c0932e7e47245d218368436fe87e363",
+      "runs/b02-queue_building-static-2/manifest.json": "7b8030b69d53e9e7fc038cc9cc8b65c85182645ebba55c896525f95dc2b8f62b",
+      "runs/b02-queue_building-static-2/requests.admissions.csv": "cb5a4a6c58f1782fd49b9e931719e795f56d06cf6c90fd523443e1037a42a97e",
+      "runs/b02-queue_building-static-2/requests.arrivals.csv": "cc75e39ae4f03d2c04fa4f58dc69df64922c27fb14d9eaba86e07a6a9b1ebf60",
+      "runs/b02-queue_building-static-2/requests.completions.csv": "786aac59f1b4c27fb066b15c37c5056422065fc43132096a6a3d66b9b818647d",
+      "runs/b02-queue_building-static-2/requests.csv": "7d08daf805041d0b97a182414817fd94dcfc8127fb6f8cdde772f98b17c2fe48",
+      "runs/b02-queue_building-static-2/requests.observations.csv": "01c003abc621fcf0b9de7bc0709de844028076c4ed4958400a04618a3005b52c",
+      "runs/b02-queue_building-static-2/requests.stage-0.csv": "bbf9d66b7bb488bdd306d18887cf4338f7c62d2bf8c39536ccb9362b61c504e2",
+      "runs/b02-queue_building-static-2/requests.stage-1.csv": "bf93c927e6b92abd79c575c08f85123e7f01d567b6688b56f7042f154c1c8e7f",
+      "runs/b02-queue_building-static-2/requests.stage-2.csv": "18c039cb8f9441f6916db08c2367d36dc34204f707f2fa385e134a75af2d1ee7",
+      "runs/b02-queue_building-static-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-queue_building-static-2/state.jsonl": "05d22d31ce6bf19a254ee5a4c9084352e8d523490b15932a1c18dc06e1b08b96",
+      "runs/b02-queue_building-static-2/verification.json": "b526ca17d9fcf76d408735d82aa2341b3ef187d2bd448e16e3c13fac813092c1",
+      "runs/b02-queue_building-static-2/weights.csv": "e4dd69860235a22709e80ab592f6f4d071010195155e3d6bbba17655cffce6b7",
+      "runs/b02-queue_building-static-3/analysis.json": "77a9d46e14f3915dd81c8f7bc2423dfbe4130dd469ff968fcbf9fc6f0ed5eea3",
+      "runs/b02-queue_building-static-3/benchmark.log": "6b404f3741634134c65910fe9a9a3f81c98c7eb55d396e1f865306c8e88a33e3",
+      "runs/b02-queue_building-static-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-queue_building-static-3/controller.log": "edf02bdc4fca5caafb94bebffbe49e21ec1ec5886df3a069dce24631ef2ffcae",
+      "runs/b02-queue_building-static-3/integration.json": "fb064a67c77eb2c52931de86bd85ea70104816927f02e05414792e5867541e80",
+      "runs/b02-queue_building-static-3/manifest.csv": "a85ca47a6e6a4d2a2f6e7b43c5638ab87c0932e7e47245d218368436fe87e363",
+      "runs/b02-queue_building-static-3/manifest.json": "7b8030b69d53e9e7fc038cc9cc8b65c85182645ebba55c896525f95dc2b8f62b",
+      "runs/b02-queue_building-static-3/requests.admissions.csv": "52c0503baae65764293fff928b88772f86a614860c40d9abe992a52bdce66e48",
+      "runs/b02-queue_building-static-3/requests.arrivals.csv": "39d073c8d3f570483ed0d40114c33b24e4edeb9b96439283ff27de943372874d",
+      "runs/b02-queue_building-static-3/requests.completions.csv": "5eab75151f417afa53a03563f27a6df3dbaf4cdc388b956cc0bb2691eb8afa66",
+      "runs/b02-queue_building-static-3/requests.csv": "5d9fa1cecd2877b97e257eeac68475d8a6bca40726d1b2945480817f6bb86af1",
+      "runs/b02-queue_building-static-3/requests.observations.csv": "e0fea42be12348033f95b692cbabf2853533c7da2c50a555f39de91b367c6d99",
+      "runs/b02-queue_building-static-3/requests.stage-0.csv": "9ea3abdce2763fdf35567c8d3619e1cc1008e95958081ad38783177e8fe97b47",
+      "runs/b02-queue_building-static-3/requests.stage-1.csv": "5097a5bc00aad6255c94dbb79f75623c3af08fd68764d71a9990a8e1295e8fb8",
+      "runs/b02-queue_building-static-3/requests.stage-2.csv": "052317ee72baf5ad593c9ab6c1c211f938608e90eb2c4fdc52d58d8943d4f255",
+      "runs/b02-queue_building-static-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-queue_building-static-3/state.jsonl": "c3243458c302c6d723cbeff887c1541271f4d8905ec0804643bed563c3109d23",
+      "runs/b02-queue_building-static-3/verification.json": "12773a434f7be44fbb555787942002a6b986f3931addc15c3b983921497f8182",
+      "runs/b02-queue_building-static-3/weights.csv": "94c6f4d44c12d765dcdcf0861ea4434dd4ef8cedaddfbe498a8f14763b67dd49",
+      "runs/b02-quiet-frozen-0/analysis.json": "cc62e9b50f8f0d401f954fe7fa267beb706587d9ce8123952690424778c943e8",
+      "runs/b02-quiet-frozen-0/benchmark.log": "a3cd5ebdcc23dbf7f9625110bb72d4d2ef049489b0dea985090f4ff8445d8cea",
+      "runs/b02-quiet-frozen-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-quiet-frozen-0/controller.log": "01f63c2b87f2742b25abbf0813a990109c9fe0023255bf6577d6204e75c71a52",
+      "runs/b02-quiet-frozen-0/integration.json": "e4033a7e9b65032b8a3287daff43b3683b0a1e84918e294ac92a189c4b27048b",
+      "runs/b02-quiet-frozen-0/manifest.csv": "390c021528b034a00be407142f48b0cdf4b6706eb9b6c76de80c97df0af96486",
+      "runs/b02-quiet-frozen-0/manifest.json": "ef03defca7eb27de9c4725b98088815e33b7bd5cc90bd5b5c4949df9cfab957a",
+      "runs/b02-quiet-frozen-0/requests.admissions.csv": "506f5078b644dc8740e80d2d1904600b1c96691c0170a87c8c4c487964d68f84",
+      "runs/b02-quiet-frozen-0/requests.arrivals.csv": "2c493e524d899e61e6e4ac0b1f6c6d11f57d190a73319955cddf9ed22b5e8059",
+      "runs/b02-quiet-frozen-0/requests.completions.csv": "b3b87fd2b1ce555599ffb92342af7be8050852e278fc271896c81a43dcbf4023",
+      "runs/b02-quiet-frozen-0/requests.csv": "321d385e0df55a53bb27ab5af49279bc10a2d0c27fb9cb49653f024c00e230da",
+      "runs/b02-quiet-frozen-0/requests.observations.csv": "5cb399fd7a0c759668f44c0a13e6646d738f933b61a73294d3ead8f12cc46f13",
+      "runs/b02-quiet-frozen-0/requests.stage-0.csv": "d868c97a73ff53b027ecbd8225e1009abe96e765f690637529593c8896804810",
+      "runs/b02-quiet-frozen-0/requests.stage-1.csv": "1ce108fc8610f03d00c3b0d1014015390a29b1bcb3e115c01c6dd09181dbd6f0",
+      "runs/b02-quiet-frozen-0/requests.stage-2.csv": "f4b83bf3e32a583cbd85af813dac451d4682efe029ca8bf2748ac96e2c849e8b",
+      "runs/b02-quiet-frozen-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-quiet-frozen-0/state.jsonl": "dfa09c1bfbe05be871af8cae804c1742bdfc5d3c8a78024f508287ed21f6621c",
+      "runs/b02-quiet-frozen-0/verification.json": "85f6a52998a08658d469f7ebd479a336f7a2556c03c850283f3a45b2521529bc",
+      "runs/b02-quiet-frozen-0/weights.csv": "d7245fbce3fcb2f1ce47d2402ecd7f72c7143abfe3a3a6e090c68bc6954d685d",
+      "runs/b02-quiet-frozen-1/analysis.json": "a88a2a32c0eb2b84e130c959bd551f9fc8a683a0bbf130d90612ab9d80c9737c",
+      "runs/b02-quiet-frozen-1/benchmark.log": "2d93a8ac22b50c380e192fad2384550ca9e9e514e8cd7fcf2123fece8bfef189",
+      "runs/b02-quiet-frozen-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-quiet-frozen-1/controller.log": "e2f74bcf97b7e3786bf40bdd3c5187549bca51bfcc133d34105ec903c2684f44",
+      "runs/b02-quiet-frozen-1/integration.json": "518aa229cce7640b3d312dc0e8f052cf4a5b78563dda9b236f75fa693092f36f",
+      "runs/b02-quiet-frozen-1/manifest.csv": "390c021528b034a00be407142f48b0cdf4b6706eb9b6c76de80c97df0af96486",
+      "runs/b02-quiet-frozen-1/manifest.json": "ef03defca7eb27de9c4725b98088815e33b7bd5cc90bd5b5c4949df9cfab957a",
+      "runs/b02-quiet-frozen-1/requests.admissions.csv": "88f950457537777878b60ed14da02be5e9c9e81bb7c0a0dae0c6851069e55709",
+      "runs/b02-quiet-frozen-1/requests.arrivals.csv": "5561e3da02d8adf4f4f2f0b4be8a8d9b93cae55bb70ba55c2232724707dc306e",
+      "runs/b02-quiet-frozen-1/requests.completions.csv": "383cf258eb9ec3215e056776f743528ef55eda609994c3602f7edccbc5501f8d",
+      "runs/b02-quiet-frozen-1/requests.csv": "42d73af58de9c94241a8f9d73815a581416191f157ffd8845719d11f46815ba5",
+      "runs/b02-quiet-frozen-1/requests.observations.csv": "a0f0323bd6ff38aa5f4df6665994bc28041cad4e50d6ae830a505edd873921cd",
+      "runs/b02-quiet-frozen-1/requests.stage-0.csv": "1279741feec79d1448f26979b1cd710dfe5d48ce7ba204e194b25cb39af000e5",
+      "runs/b02-quiet-frozen-1/requests.stage-1.csv": "626fc6983a25d34ed6ee685582cd66b8bbf01f4d7f1eed4f9a02ea01d5c9e846",
+      "runs/b02-quiet-frozen-1/requests.stage-2.csv": "87135f6e2156f90fbeabdef0c55086fc90d8ee41f728513905a601b30d6c136a",
+      "runs/b02-quiet-frozen-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-quiet-frozen-1/state.jsonl": "6190bba5db67b770d463a0bdd1c8e98bc9e2c9015767e9dc90d870d01ee681ef",
+      "runs/b02-quiet-frozen-1/verification.json": "2c6c5f62abcf7996c3185efcc64aaf2fdd4df78311391e8ae6675db3801514b7",
+      "runs/b02-quiet-frozen-1/weights.csv": "557f6133de9e27c74b880f7f6ce113187add7fdf1460b54b59c4c647f33ce747",
+      "runs/b02-quiet-frozen-2/analysis.json": "5ecd4fabb30b8b061a8ee34b20c4d5e94d14c00691422e7da8a5a9108a634b33",
+      "runs/b02-quiet-frozen-2/benchmark.log": "cf03a0142d6aa3e08076877a0d5b992b9513db8301bf6296f06261d189c758fc",
+      "runs/b02-quiet-frozen-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-quiet-frozen-2/controller.log": "3a2c1f951bca132cbc4da3a4108ff700f476a904e6d2da225ddcc68d2edccbf1",
+      "runs/b02-quiet-frozen-2/integration.json": "d890fe6da0572bde34282b1a93b1eabd8c032012b001d625f79ec15e61d6d513",
+      "runs/b02-quiet-frozen-2/manifest.csv": "390c021528b034a00be407142f48b0cdf4b6706eb9b6c76de80c97df0af96486",
+      "runs/b02-quiet-frozen-2/manifest.json": "ef03defca7eb27de9c4725b98088815e33b7bd5cc90bd5b5c4949df9cfab957a",
+      "runs/b02-quiet-frozen-2/requests.admissions.csv": "dbaef94dfebcac2e67af8315fe091d578c33da0dca1451b0f0f453ff07100c0c",
+      "runs/b02-quiet-frozen-2/requests.arrivals.csv": "f8cfc06a480778534724867216f1fe53d20c426ca6b9000998a30bec18f0c421",
+      "runs/b02-quiet-frozen-2/requests.completions.csv": "085a90f888edf1b819aedc4be8fea1ba68c07e2a42b291f46fec56bf8a27d7f3",
+      "runs/b02-quiet-frozen-2/requests.csv": "17edd3cf9adfef628ab5ba9420ad004b764f934d9dc2eef2df2482b6a119058c",
+      "runs/b02-quiet-frozen-2/requests.observations.csv": "e7a1bcda42ffa8b81129403d5ae55cac952693096b70696f3e8d1ff67147a746",
+      "runs/b02-quiet-frozen-2/requests.stage-0.csv": "c8dd429e14dfc0efeaa2b82b689069c792f6e0007bd33e279dccb5e30d5e5983",
+      "runs/b02-quiet-frozen-2/requests.stage-1.csv": "f4d832ebe092620b573c30f282ded453844152b3284b3c4c39891569ff2e1626",
+      "runs/b02-quiet-frozen-2/requests.stage-2.csv": "0691e85966308b5e8405869e6e653ee7e970d7f7c567cc6aba436472ab366d55",
+      "runs/b02-quiet-frozen-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-quiet-frozen-2/state.jsonl": "8e3ad91d47b4af450544f26efa73ff1cf971909faa100c0ff1fce6189bb218e3",
+      "runs/b02-quiet-frozen-2/verification.json": "788c668d387151a7a42757e8f25dcedf4b6e78b846bdb2dbb77710fcdb9a5fa4",
+      "runs/b02-quiet-frozen-2/weights.csv": "47cd8a256a75576c1d54ba7cb772e3180102c29eb8e31dd89cf9245bc480e864",
+      "runs/b02-quiet-frozen-3/analysis.json": "46a36f0b17b05ad0a0ad7df759f65df1c74c051a19c84d6b1b6e7691fac23b43",
+      "runs/b02-quiet-frozen-3/benchmark.log": "f96b7ae2e32d2b2df6910bc1b24b1fcb56e7aa940f21828d9779e90f04d254d1",
+      "runs/b02-quiet-frozen-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-quiet-frozen-3/controller.log": "83d3456f3b4bc896fc89180ea899afa9e2d186f1c809b8a46ddbe581fd21fc11",
+      "runs/b02-quiet-frozen-3/integration.json": "4486ac2129e5278cd83c4388f133560c05a1f03a4cd559318b11adb5e13ba384",
+      "runs/b02-quiet-frozen-3/manifest.csv": "390c021528b034a00be407142f48b0cdf4b6706eb9b6c76de80c97df0af96486",
+      "runs/b02-quiet-frozen-3/manifest.json": "ef03defca7eb27de9c4725b98088815e33b7bd5cc90bd5b5c4949df9cfab957a",
+      "runs/b02-quiet-frozen-3/requests.admissions.csv": "612ee3f23267c0defea279baed2d0cb9ae554a32c06148747aafc0cc865abd60",
+      "runs/b02-quiet-frozen-3/requests.arrivals.csv": "ab27ef3ae8132fdd90178a85423daeee8b54b37139a7727c671c1c5b6af76d23",
+      "runs/b02-quiet-frozen-3/requests.completions.csv": "c4f2a10b95a60a6034e9d3d77e2b225d903f47c67e024744e35b4cfa8af04155",
+      "runs/b02-quiet-frozen-3/requests.csv": "416848f0e64e5347c3a13e067c9af4f1a03e3f12ca33b968b7818d330d5f0c79",
+      "runs/b02-quiet-frozen-3/requests.observations.csv": "205221fd5e3f59ca212b397e723f41b208e4e8bfa492dad696860fe4eb4b2cb5",
+      "runs/b02-quiet-frozen-3/requests.stage-0.csv": "6fee3d15766a4bc3ce45c39bbd700d18dd7c9315009585282eb7cde9d28bd122",
+      "runs/b02-quiet-frozen-3/requests.stage-1.csv": "623464c1a0e8ae1cb7409e52a92ab1fa361530792d83063325d14fa6c7fdda33",
+      "runs/b02-quiet-frozen-3/requests.stage-2.csv": "15bdc8c51812f1fd115166ca52ee01119fe5a842ea45704fd46edc731f4933e2",
+      "runs/b02-quiet-frozen-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-quiet-frozen-3/state.jsonl": "4001a404c7e7bea885d0df1c64c0e113bed2e131a812be8e6b6e6d30894ad397",
+      "runs/b02-quiet-frozen-3/verification.json": "32bc3d81fe183d2b73d1bc7f643300b56b9b61f850179f1cebf9a343bcd6c0c4",
+      "runs/b02-quiet-frozen-3/weights.csv": "aa74b372a7bbce802cfcb7c476ce9f19b5a7296c0803be42202ee078a92e6482",
+      "runs/b02-quiet-static-0/analysis.json": "ddb3645ad35aa56cdfc9ef0e144190adf07794294c25fb5c3f30f920f62a3169",
+      "runs/b02-quiet-static-0/benchmark.log": "268bb4c0e259bc2a65b26874b1d8ff8795d8170d99d2e36a5993d50ed23c0c82",
+      "runs/b02-quiet-static-0/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-quiet-static-0/controller.log": "d93de81da649f1ff04aea2e3813e26b8640883c22dc93bf06eef51740099fc2e",
+      "runs/b02-quiet-static-0/integration.json": "0a2901b865ea426824589454116c2551af65ca546d97b8d3e4f8babdd8ce58ff",
+      "runs/b02-quiet-static-0/manifest.csv": "390c021528b034a00be407142f48b0cdf4b6706eb9b6c76de80c97df0af96486",
+      "runs/b02-quiet-static-0/manifest.json": "ef03defca7eb27de9c4725b98088815e33b7bd5cc90bd5b5c4949df9cfab957a",
+      "runs/b02-quiet-static-0/requests.admissions.csv": "f2a9278194dead930e281206c69cf66abb37a999c349165499fcc30314613136",
+      "runs/b02-quiet-static-0/requests.arrivals.csv": "2dff86e99ad5a4455e403fbde186069219004eef2042b33f7e7d216488fd0c3b",
+      "runs/b02-quiet-static-0/requests.completions.csv": "12d73e93673ac2d9350971abe2589f803d698d2838a83378ff46bfe0964ce935",
+      "runs/b02-quiet-static-0/requests.csv": "1280ce7839289e9769d5817a6462a7e3e6387a7a0e0974b41ec8f7db63030508",
+      "runs/b02-quiet-static-0/requests.observations.csv": "776c87637aa9734bfacdbd9c8d94d953f7c0866027547336f07b17636ea7eddd",
+      "runs/b02-quiet-static-0/requests.stage-0.csv": "fb50fa52e0004785f13986992051f83a81446018e14724acef9e5597d1f0fe16",
+      "runs/b02-quiet-static-0/requests.stage-1.csv": "6b16e6afc2b880d31dee68a12e47f361dae086638f4e41832873147762b5ff59",
+      "runs/b02-quiet-static-0/requests.stage-2.csv": "8c909a1534247fbcdef0e8c699dd7c10061b2ad97b8b45f3ed98b7a0e71d14a1",
+      "runs/b02-quiet-static-0/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-quiet-static-0/state.jsonl": "6a89e5bed804182fba091ab55b64df702a84e6cc241c76fdd6385def8b18b288",
+      "runs/b02-quiet-static-0/verification.json": "eb1f02d535a537c2bbd5dea62ca847cbdf41966e0c3dbd12b4caeb48ce125fb1",
+      "runs/b02-quiet-static-0/weights.csv": "5dd6c4b272177489629e6931d5998403e2d0ce26806f0455df5f07220710e495",
+      "runs/b02-quiet-static-1/analysis.json": "95c29f4bb77a5db6716de6278e4addde6b877599bca614f0cc7dc8fc9b70d707",
+      "runs/b02-quiet-static-1/benchmark.log": "1d693a3491601be1b702ba89178c4c72259a58a9310eb837ebdb9f0d59097259",
+      "runs/b02-quiet-static-1/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-quiet-static-1/controller.log": "1b0b8b924912a257e26e9519b088dcc5bc1ccb6b1fcf59adf1e73ccbb406421d",
+      "runs/b02-quiet-static-1/integration.json": "f6e69fefdcd9e8e2d3ad55a7c8af981a833a48b248d59167ea1442b2e5e06bfd",
+      "runs/b02-quiet-static-1/manifest.csv": "390c021528b034a00be407142f48b0cdf4b6706eb9b6c76de80c97df0af96486",
+      "runs/b02-quiet-static-1/manifest.json": "ef03defca7eb27de9c4725b98088815e33b7bd5cc90bd5b5c4949df9cfab957a",
+      "runs/b02-quiet-static-1/requests.admissions.csv": "3ab2c469d5dfcd304bd5cab8e6d250ce31d495802cbd225233ba1be3bc344da5",
+      "runs/b02-quiet-static-1/requests.arrivals.csv": "047d02e810af25fbc3ead01bb46594ca11992709714b2070d46077aa1647bc3e",
+      "runs/b02-quiet-static-1/requests.completions.csv": "e5069ec6006f485df550188af1c183c591ff35892cef05b4a96b8b096c03e760",
+      "runs/b02-quiet-static-1/requests.csv": "512241d2466a7a2b4af76d35ce155ac168ce68cd04cd1db25b8d35c9cf637411",
+      "runs/b02-quiet-static-1/requests.observations.csv": "1439122e5a5ff992923ead9820e61441d14780cd0d428455ac4cfda36114e7a5",
+      "runs/b02-quiet-static-1/requests.stage-0.csv": "11ee4fa531a152a4a28ebdaf0a5a1f8ae1d87d577fed84288d09e68059a885e2",
+      "runs/b02-quiet-static-1/requests.stage-1.csv": "bede2ff0c4a80223b2e58aab2fce0f4631127d78dae8cd60f65e27433d6f1ef1",
+      "runs/b02-quiet-static-1/requests.stage-2.csv": "9efaa2ffc087788714c92ebbed0285e8ace8f559e8fdeee075ab15442c52a548",
+      "runs/b02-quiet-static-1/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-quiet-static-1/state.jsonl": "01bff75e47774c5da61899dad7214b1d7d9b6b52c904c69bef04f176f2a388d5",
+      "runs/b02-quiet-static-1/verification.json": "6ced7f7e482a23216171584ce7ae01a542185e23859cc8e30258d6f5a28c35af",
+      "runs/b02-quiet-static-1/weights.csv": "323067f21a4f602ba53bfa4119154112b06f3b418c94c798275617ceff1effc1",
+      "runs/b02-quiet-static-2/analysis.json": "6b86bf6625e86a43a22251cd50bd73cd1da282f60b135f1fda8cefecb77ac9cc",
+      "runs/b02-quiet-static-2/benchmark.log": "6ce833aa01e01bce5f2cd3ce80773b2cb11be6b1e119319dbf2dd9e48c85c063",
+      "runs/b02-quiet-static-2/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-quiet-static-2/controller.log": "37ba1a47ba661f464cbed57e4814d1ac2b326eed05412c98d4ae97015c28fea7",
+      "runs/b02-quiet-static-2/integration.json": "3a1045486f945cd70ed3c94d2aaa16c0e6ee3740231d355498b33e27d682f40f",
+      "runs/b02-quiet-static-2/manifest.csv": "390c021528b034a00be407142f48b0cdf4b6706eb9b6c76de80c97df0af96486",
+      "runs/b02-quiet-static-2/manifest.json": "ef03defca7eb27de9c4725b98088815e33b7bd5cc90bd5b5c4949df9cfab957a",
+      "runs/b02-quiet-static-2/requests.admissions.csv": "93a8f7be8af7638597ca3827788bcf7588c8d9d2b23be0ab3ac711616a188c78",
+      "runs/b02-quiet-static-2/requests.arrivals.csv": "1b64d5334afd8185cfc9973273b9b41ca0558e6f58c60da94fc4e02a390e74c2",
+      "runs/b02-quiet-static-2/requests.completions.csv": "b6fc7d97f290c3a3a71608dfdfb7d3e254ff03bc6c3797e2546236290e19212b",
+      "runs/b02-quiet-static-2/requests.csv": "4886c9ebdcfd4de270f4c3f7622ac3e7bb5e3bc3a0a41ba530c631c5e7e99f12",
+      "runs/b02-quiet-static-2/requests.observations.csv": "5e7917bb326a0bc6920a6e93dfe8e41e6f2a9869a71659a31ba021eee8d76ffd",
+      "runs/b02-quiet-static-2/requests.stage-0.csv": "451a9285753b283bf75de3455f688508a59b431a0f04857971363d41b7004670",
+      "runs/b02-quiet-static-2/requests.stage-1.csv": "7616a2a3a826d5a469bd5708c670a68e142b42bf55c006f36e8846b007a25724",
+      "runs/b02-quiet-static-2/requests.stage-2.csv": "4df80342ea98f5e6a27b5e40c48cef6da80daf34931dfd3704ce9c345d54d12e",
+      "runs/b02-quiet-static-2/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-quiet-static-2/state.jsonl": "c8215063dc707b65cc432a47f1bdd27ea56566aa0cfcf301f7e1168160804f11",
+      "runs/b02-quiet-static-2/verification.json": "84419fda4ce1165d75a5cd6c4eb49ec7423ac5d3f9cfd5927a0b46689310f6ee",
+      "runs/b02-quiet-static-2/weights.csv": "b78d256f00efa1b7aa558ea8bdc48325e73d04e1e6d40f04dbe84b18c07b67aa",
+      "runs/b02-quiet-static-3/analysis.json": "a488f6859b897c9d9ac132c01c653cb7525e390a46162c3865fc413bd8b76487",
+      "runs/b02-quiet-static-3/benchmark.log": "ede69bdbba6a2993cb67a9fe32ec50dc9a1d2c23af969b62d9b9d86fb62e9e42",
+      "runs/b02-quiet-static-3/binary-sha256.json": "28913987614590199a3499948dc0dffe4019f756cddb7885f0f1fc184faf515b",
+      "runs/b02-quiet-static-3/controller.log": "34a514bd0613bcf90270634b8fc07d9ae68ff56c0bafa8abad3564bd203604b5",
+      "runs/b02-quiet-static-3/integration.json": "50316077614dbad2caada0100d40ceb30c991e5b88b147d60fc27162e61f7ec4",
+      "runs/b02-quiet-static-3/manifest.csv": "390c021528b034a00be407142f48b0cdf4b6706eb9b6c76de80c97df0af96486",
+      "runs/b02-quiet-static-3/manifest.json": "ef03defca7eb27de9c4725b98088815e33b7bd5cc90bd5b5c4949df9cfab957a",
+      "runs/b02-quiet-static-3/requests.admissions.csv": "2e1f50b977defbe75693e3bde044a37fce84c02ef0e05bad327101e0fd83b763",
+      "runs/b02-quiet-static-3/requests.arrivals.csv": "ffd0118f1331b1f1e94b99fca9b3b0a9bf6f888468b91a2f1cffed4a5e3d42fd",
+      "runs/b02-quiet-static-3/requests.completions.csv": "4121f1b716968032356432de2715a92a937b4aa7aab4923c1081b898a74ee4cf",
+      "runs/b02-quiet-static-3/requests.csv": "dd130fe7db9bab3468acc7043a4527f8343ac2a47058be689f52c79b2e9a2a50",
+      "runs/b02-quiet-static-3/requests.observations.csv": "fbf0d3188d5a6244d39006399d48f5808a337eb9e3d92848afd436f9b3d6243e",
+      "runs/b02-quiet-static-3/requests.stage-0.csv": "bf9865e7860f79794524d4a777b1d7c5fd35f5ba6b6c901b235c8a84a4e054d2",
+      "runs/b02-quiet-static-3/requests.stage-1.csv": "133d35b1609fccd48a338a083cea656aa4ef831c03be8bc9435f7ee9de73fdf0",
+      "runs/b02-quiet-static-3/requests.stage-2.csv": "de6a51c0e6c8a6f22fbfba348abfd280556cbab508dea782683bd0819e87af0a",
+      "runs/b02-quiet-static-3/source-sha256.json": "576a6f2d51a630d9200dd5f0711f5b265fb640fe907f61ecea669991a2e1b9ae",
+      "runs/b02-quiet-static-3/state.jsonl": "8e49354f067fbbd0c90832ec2f3793ca38b85e27cd094448485dd4c0d96be114",
+      "runs/b02-quiet-static-3/verification.json": "76d945b96c419366c19302374a5ae3edaed8bb16c0aea6d978c7615dbef8d8b4",
+      "runs/b02-quiet-static-3/weights.csv": "2a249846c1424a69da90ba39d58df982828e86eacaba481b0982adba08ae6db9"
+    },
+    "selector_sha256": "d06629559766937467f6beff1c4420599f88c14ea0b0baeef82e13c58d5081b4",
+    "integration_limitations": [
+      "Kernel consumption was not recorded; this run cannot independently verify live BPF controls."
+    ],
+    "limitations": "Small calibration sample and finite candidate sets; selections are not evidence of held-out performance benefit or global optimality. Regimes and blocks receive equal weight after normalization within each family. VM interference and fixed observation instrumentation remain. Kernel consumption is not independently recorded in the ordinary calibration runs; separate diagnostic integration receipts establish that gate."
+  },
+  "calibration_constants_sha256": "d276f219918c2dd14503a05553314c8c3a8cadcabace948164c9a1c47d236596",
+  "primary": "Mean of per-transition clipped unfinished-request area in1.5s, request*ms; one statistic per whole run.",
+  "failure_policy": "Stop at the first failed run; preserve all attempts. No completion-only estimates, no silent replacement.",
+  "runs": [
+    {
+      "id": "b01-queue_building-full",
+      "block": 1,
+      "regime": "queue_building",
+      "mode": "full",
+      "label": "full",
+      "manifest": "manifests/block-01-queue_building.csv",
+      "manifest_sha256": "b250a9bd8d0b2f96201a9a6f156cac7d16935697ed2ab9d269af76c89f58d5d7",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b01-queue_building-cost",
+      "block": 1,
+      "regime": "queue_building",
+      "mode": "cost",
+      "label": "cost",
+      "manifest": "manifests/block-01-queue_building.csv",
+      "manifest_sha256": "b250a9bd8d0b2f96201a9a6f156cac7d16935697ed2ab9d269af76c89f58d5d7",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b01-quiet-full",
+      "block": 1,
+      "regime": "quiet",
+      "mode": "full",
+      "label": "full",
+      "manifest": "manifests/block-01-quiet.csv",
+      "manifest_sha256": "09b7bfd70117c68133ef1b27534133fd8cd559a1bf64953a3b072b7bb1df30e1",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b01-quiet-cost",
+      "block": 1,
+      "regime": "quiet",
+      "mode": "cost",
+      "label": "cost",
+      "manifest": "manifests/block-01-quiet.csv",
+      "manifest_sha256": "09b7bfd70117c68133ef1b27534133fd8cd559a1bf64953a3b072b7bb1df30e1",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b01-contended-cost",
+      "block": 1,
+      "regime": "contended",
+      "mode": "cost",
+      "label": "cost",
+      "manifest": "manifests/block-01-contended.csv",
+      "manifest_sha256": "b713acec9c3a798289084c66b19b2ed8e8e37f1ec072600c7d08767ce8c959a6",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b01-contended-full",
+      "block": 1,
+      "regime": "contended",
+      "mode": "full",
+      "label": "full",
+      "manifest": "manifests/block-01-contended.csv",
+      "manifest_sha256": "b713acec9c3a798289084c66b19b2ed8e8e37f1ec072600c7d08767ce8c959a6",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b02-contended-full",
+      "block": 2,
+      "regime": "contended",
+      "mode": "full",
+      "label": "full",
+      "manifest": "manifests/block-02-contended.csv",
+      "manifest_sha256": "4e2472cba178364dee3594117122dd5ba46a6530a4ca98fbc58b8e9b32ff57cf",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b02-contended-cost",
+      "block": 2,
+      "regime": "contended",
+      "mode": "cost",
+      "label": "cost",
+      "manifest": "manifests/block-02-contended.csv",
+      "manifest_sha256": "4e2472cba178364dee3594117122dd5ba46a6530a4ca98fbc58b8e9b32ff57cf",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b02-queue_building-full",
+      "block": 2,
+      "regime": "queue_building",
+      "mode": "full",
+      "label": "full",
+      "manifest": "manifests/block-02-queue_building.csv",
+      "manifest_sha256": "470760f0a6d72140515ae0a772d42b54cfcb03d746148f109ad32a7400140c4a",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b02-queue_building-cost",
+      "block": 2,
+      "regime": "queue_building",
+      "mode": "cost",
+      "label": "cost",
+      "manifest": "manifests/block-02-queue_building.csv",
+      "manifest_sha256": "470760f0a6d72140515ae0a772d42b54cfcb03d746148f109ad32a7400140c4a",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b02-quiet-full",
+      "block": 2,
+      "regime": "quiet",
+      "mode": "full",
+      "label": "full",
+      "manifest": "manifests/block-02-quiet.csv",
+      "manifest_sha256": "99b2aa8b9be82b03d806e4fd985163552d173bfd13c493bf9c708c7dc265c4c9",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b02-quiet-cost",
+      "block": 2,
+      "regime": "quiet",
+      "mode": "cost",
+      "label": "cost",
+      "manifest": "manifests/block-02-quiet.csv",
+      "manifest_sha256": "99b2aa8b9be82b03d806e4fd985163552d173bfd13c493bf9c708c7dc265c4c9",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b03-queue_building-cost",
+      "block": 3,
+      "regime": "queue_building",
+      "mode": "cost",
+      "label": "cost",
+      "manifest": "manifests/block-03-queue_building.csv",
+      "manifest_sha256": "f27df8bf643764dc3f8672ff6bc6e343d06f0e4922e09eadf92bbe1d35f2d016",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b03-queue_building-full",
+      "block": 3,
+      "regime": "queue_building",
+      "mode": "full",
+      "label": "full",
+      "manifest": "manifests/block-03-queue_building.csv",
+      "manifest_sha256": "f27df8bf643764dc3f8672ff6bc6e343d06f0e4922e09eadf92bbe1d35f2d016",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b03-quiet-full",
+      "block": 3,
+      "regime": "quiet",
+      "mode": "full",
+      "label": "full",
+      "manifest": "manifests/block-03-quiet.csv",
+      "manifest_sha256": "18d5f0a2b7e1f43338dcc939e3c9e70fe52643c5b283d9d43ce2c56dd6103f0e",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b03-quiet-cost",
+      "block": 3,
+      "regime": "quiet",
+      "mode": "cost",
+      "label": "cost",
+      "manifest": "manifests/block-03-quiet.csv",
+      "manifest_sha256": "18d5f0a2b7e1f43338dcc939e3c9e70fe52643c5b283d9d43ce2c56dd6103f0e",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b03-contended-cost",
+      "block": 3,
+      "regime": "contended",
+      "mode": "cost",
+      "label": "cost",
+      "manifest": "manifests/block-03-contended.csv",
+      "manifest_sha256": "43981d45e3021577f4448966d5025610b7d3ad005a39442681d4c012db03f087",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    },
+    {
+      "id": "b03-contended-full",
+      "block": 3,
+      "regime": "contended",
+      "mode": "full",
+      "label": "full",
+      "manifest": "manifests/block-03-contended.csv",
+      "manifest_sha256": "43981d45e3021577f4448966d5025610b7d3ad005a39442681d4c012db03f087",
+      "static": "1000,1000,1000",
+      "frozen": "1,1,1.25",
+      "diagnostics": false
+    }
+  ]
+}

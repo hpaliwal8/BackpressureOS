@@ -72,7 +72,7 @@ def run(args):
     if 'SUDO_UID' in os.environ:
         for parent in created_parents:
             os.chown(parent,int(os.environ['SUDO_UID']),int(os.environ['SUDO_GID']))
-    report={'passed':False,'mode':args.mode,'error':None,'commands':[],
+    report={'passed':False,'mode':args.mode,'error':None,'commands':[], 'measurement_revision':5,
             'started_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
             'before':state(),'schedstats_before':SCHEDSTATS.read_text().strip(),
             'proc_stat_before':Path('/proc/stat').read_text()}
@@ -201,7 +201,8 @@ def run(args):
         save(out/'verification.json',report)
     try:
         analysis=analyze(out/'manifest.csv',out/'requests.arrivals.csv',out/'requests.completions.csv',
-                         observation_end_ns=report['observation_end_ns'],expected_manifest_sha256=report.get('manifest_sha256'))
+                         observation_end_ns=report['observation_end_ns'],expected_manifest_sha256=report.get('manifest_sha256'),
+                         require_admissions=True, require_completion_evidence=True)
         save(out/'analysis.json',analysis)
         report['passed']=report['error'] is None and report['cleanup_passed'] and analysis['status']=='complete'
     except Exception as e:

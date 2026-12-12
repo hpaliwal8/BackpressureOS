@@ -1,328 +1,129 @@
 \documentclass[letterpaper,twocolumn,10pt]{article}
-% Preserve the supplied style; these compatibility settings do not change layout.
 \usepackage{hyperref}
 \usepackage{iftex}
 \ifXeTeX
-% breakurl's PostScript specials are incompatible with XeTeX's native PDF links.
 \makeatletter\@namedef{ver@breakurl.sty}{}\makeatother
 \fi
 \usepackage{usenix2019_v3}
 \microtypesetup{spacing=false,kerning=false}
-\usepackage{amsmath}
-\usepackage{graphicx}
-\usepackage{booktabs}
-\hypersetup{hidelinks,pdftitle={BackpressureOS: Final Report Draft},pdfauthor={Hitansh Paliwal}}
+\usepackage{amsmath,graphicx,booktabs}
+\hypersetup{hidelinks,pdftitle={BackpressureOS: Adaptive Pipeline Scheduling},pdfauthor={Hitansh Paliwal}}
 \pagestyle{plain}
-\newcommand{\pending}[1]{\textbf{[PENDING: #1]}}
+\input{study-values}
+\input{paired-rows}
+\input{diagnostic-rows}
 
 \begin{document}
 \date{}
 \title{\Large\bf BackpressureOS: Adaptive Pipeline Scheduling}
-\author{{\rm Hitansh Paliwal}\\CSE 506 Operating Systems\\November 30, 2026}
+\author{{\rm Hitansh Paliwal}\\CSE 506 Operating Systems}
 \maketitle
-\noindent\textbf{REVIEW DRAFT---NOT READY FOR SUBMISSION.}\\
-\textbf{Zoom demo:} \pending{accessible recording URL and instructor access}.
+\noindent\textbf{Recording and access.} Review copy. The Zoom recording link and instructor access check are pending.
 
 \begin{abstract}
-BackpressureOS couples a Rust pipeline and feedback controller to a custom
-Linux \texttt{sched\_ext} scheduler. It adapts worker preferences to measured
-computation cost and queue pressure as the expensive stage changes.
-Coherent publication and observation health passed recorded validation;
-three post-reboot allocation trials had a worst settled error of 0.415
-percentage points. A fresh, frozen 630-run ARM64 VirtualBox evaluation compared
-seven modes across three loads. All 15 paired 95\% intervals included zero.
-Full feedback versus cost-only changed queue-building unfinished-work area
-by $-2.09\%$ ($[-5.11,0.64]$). Thus actuation works, but this study does not
-resolve an adaptive pipeline benefit. Capacity pressure, cohort lag, VM
-variation, and limited precision constrain interpretation.
+When three stages share one CPU, giving a stage more time can drain a queue or simply move the queue downstream. BackpressureOS combines measured CPU cost per request with the difference in neighboring queue occupancies to set Linux scheduling weights. Three continuously busy workers followed four requested allocations within 0.036 percentage points in a three-trial confirmation. We tested whether this control helped requests finish by replaying matched workloads under seven policies at three arrival rates on an ARM64 VirtualBox guest. \abstractFinding{}
 \end{abstract}
 
-\section{Motivation and background}
-A lossless $A\rightarrow B\rightarrow C$ pipeline has one worker per stage
-and bounded blocking queues. Ordinary Linux already stops a producer blocked
-on a full queue. The opportunity is competition among runnable workers:
-changing their relative preferences before blocking resolves congestion.
-Weights do not reserve CPU capacity. Linux \texttt{sched\_ext} exposes BPF
-scheduler callbacks~\cite{schedext}; virtual-time scheduling favors tasks
-whose weighted execution charge is smaller. The inherited
-\texttt{scx\_simple} queue provides that mechanism~\cite{simple}.
+\section{Introduction}
+A request visits three Linux worker threads in order, $A\rightarrow B\rightarrow C$. Each thread has a bounded input queue. The amount of computation in a request stays fixed, but the stage doing the most work changes over time. Standard Linux already lets another worker run when a worker sleeps on an empty or full queue. There is a scheduling decision when multiple workers are runnable. Giving A another turn while B is backed up may fill B's queue sooner. Giving B that turn may advance an existing request toward C.
 
-H1 compares adaptive costs with calibrated static weights. H2 compares live
-queue correction with both cost-only control and calibrated fixed downstream
-multipliers. H3 compares the same full controller through BPF and per-thread
-Linux nice. Equal-weight BPF versus default Linux isolates the aggregate
-mechanism change. Contributions are stage-aware feedback, coherent live
-publication, fixed-work replay, and reproducible correctness/evaluation tools.
-The feedback rule is heuristic, without stability or throughput-optimality proof.
+This project contributes a stage-aware controller, a Linux scheduler that applies coherent live weights, and a replay benchmark that distinguishes CPU allocation from end-to-end performance. We test whether measured cost helps compared with fixed weights (H1), whether live queues add value beyond measured cost or a fixed bias (H2), and whether the scheduler backend affects the outcome when the controller is held fixed (H3).
+
+\section{Background}
+Two prior ideas motivate the design. Linux's \texttt{scx\_simple} orders runnable tasks by virtual time, charging CPU use in inverse proportion to weight~\cite{simple}. Classical backpressure uses differences between adjacent queues to choose which service to activate, with a throughput guarantee for its constrained queueing model~\cite{backpressure}. We use a bounded queue correction to adjust proportional shares on a single CPU. Our objective is how long requests remain unfinished after a change. The network stability result gives no bound on that delay for this policy.
 
 \section{Design and implementation}
-\paragraph{Policy and replay.}
-Every 20 ms, the controller estimates stage cost $\hat c_i$ from computation
-CPU-time and completion-count deltas; timing ends before downstream waiting.
-For capacity $K$, queued count $q_i$, and held indicator $h_i$,
+\paragraph{Two measurements.}
+The benchmark times computation on each worker with its thread CPU clock. The controller divides new computation time by the number of newly completed computations. This estimates cost per request without charging time blocked on an input or output queue. It also reads how many requests are waiting and whether the worker holds one. Let $\hat c_i$ be the smoothed cost, $q_i$ the queued count, $h_i$ the held indicator, and $K$ the queue capacity. For stages $i=0,1,2$ it computes
 \begin{align}
-x_i&=\operatorname{clip}((q_i+h_i)/(K+1),0,1),\quad x_3=0,\\
-s_i&=\hat c_i\operatorname{clip}(1+x_i-x_{i+1},0.5,2),\\
-p_i&=0.05+0.85s_i/\textstyle\sum_j s_j.
+x_i &= (q_i+h_i)/(K+1), \qquad x_3=0,\\
+s_i &= \hat c_i\,\operatorname{clip}(1+x_i-x_{i+1},0.5,2),\\
+p_i &= 0.05+0.85\,s_i/\textstyle\sum_j s_j.
 \end{align}
-Separate 100 ms exponential time constants smooth costs and weights using
-actual elapsed time; quantized weights sum to 3000. Cost-only removes the
-queue multiplier. Frozen holds its multiplier constant while costs adapt.
-Static holds configured weights after fresh-generation/sample qualification;
-startup and unhealthy-input fallback remain $(1000,1000,1000)$.
+A costly stage needs more CPU to sustain the same flow. A stage with a full input and room downstream can use extra time to advance that flow. If the downstream queue fills, its worker gains weight in turn. With neutral queue corrections and costs $1,1,2$, the last stage's target is 47.5\%. The 5\% floor preserves a preference for every stage. A weight only affects allocation among runnable workers.
 
-A saved manifest fixes request IDs, intended arrivals, and stage iteration
-vectors: 400,000 times $(2,3,4)$, $(4,2,3)$, or $(3,4,2)$, retained by each
-request. Thus operations/request stay fixed at 3.6 million, while measured
-CPU cost can vary. Compared modes replay identical bytes, verified by SHA-256.
-Latency includes waiting outside the bounded ingress queue.
+The controller runs every 20 ms. Separate 100 ms time constants smooth cost samples and the applied weights using elapsed time. The three integer weights sum to 3,000. A new generation starts at equal weights until all three stages have fresh samples. Healthy idle stages retain their cost estimates. Invalid or stale observations drive equal control. These choices trade noise rejection for slower response to short phases.
 
-\paragraph{Actuation and observation safety.}
-Only enrolled worker TIDs use the custom virtual-time queue; partial switching
-leaves other tasks in their ordinary class. Stopping charges elapsed execution
-inversely to the weight saved at running. The custom enqueue path assigns
-1 ms, but other paths can bypass it and actual execution may last longer.
-A 32-byte map tuple contains a spin lock, presence, epoch, three weights, and
-publication time. Userspace \texttt{BPF\_F\_LOCK} updates/readback and BPF
-reads share that lock: the epoch alone does not establish coherence.
-Invalid, absent, future, or $>250$ ms-old publications use equal weights.
-Expiry is checked on callback reads, not by an autonomous timer~\cite{validation}.
+\paragraph{From weights to CPU time.}
+Only the three enrolled workers join the BPF scheduler through Linux \texttt{sched\_ext}~\cite{schedext}. The kernel charges each execution interval $\Delta v=\Delta\mathit{CPU}\times1000/w$ at the weight $w$ in effect for that interval. It uses the task's kernel execution counter. At slice renewal, the current worker can continue if its projected virtual time precedes the first queued worker's, or if no one else is waiting. Renewal refreshes the weight even when the physical thread stays on CPU. A worker that blocked can acquire a final accounting increment after the stop callback. The scheduler charges that increment at the previous weight when it resumes. The requested slice is 1 ms.
 
-One mutex protects queues, held state, worker states, and computation counters.
-The observer reads actual thread identities and OS state before publishing a
-sequentially consistent, single-writer snapshot. Generation/start identities,
-mapping inode, and independent observation age reject stale or replaced
-sources. Fresh idle observations retain estimates; unhealthy input produces
-equal control on the next tick. Terminal acknowledgment follows backend cleanup.
+The controller publishes the three weights, epoch and time in one locked BPF map value. The scheduler snapshots that tuple at an execution boundary. Missing, invalid or over-250-ms-old entries yield equal weights. Separately, the controller checks the age and identity of the worker observations before actuation. A fresh map write can therefore carry an equal-weight fallback for old input. The Linux nice backend applies the same full policy through per-thread nice values, whose discrete priorities and scheduling behavior differ from the custom virtual-time queue.
 
-Nice maps weight 1000 to nice 0's kernel weight 1024 and chooses the nearest
-table entry in log-weight distance. Live worker TIDs receive identity-checked
-updates/readbacks; raising priority requires privilege. Discrete conversion
-and fair-class scheduling prevent numerical equivalence with BPF. A finite
-runner aborts workers on controller death; nice has no self-expiry guarantee.
+\section{Evaluation}
+\paragraph{Mechanism checks.}
+We tested the archived runtime binaries on the measurement kernel in Linux, full BPF and nice smoke runs before scoring any workload. On the evaluation kernel, 25,919 publications and 6,099 recorded kernel events passed the coherence and fallback checks across twelve cases, including alternating vectors, out-of-range weights and expiry. A separate finite pipeline run checked kernel consumption while three application workers ran. These checks use diagnostic events. The scored trials keep kernel event tracing off.
 
-\section{Correctness and mechanism validation}
-The guest has six ARM64 vCPUs, Ubuntu 26.04.1, Linux
-\texttt{7.0.0-43-generic}, matching source \texttt{7.0.0-43.43}, Rust 1.100.0,
-and Clang 21.1.8. Pre-reboot stress checked 25,290 alternating publications
-and 6,101 kernel execution records without observed mixed tuples or drops;
-invalid/absent/expired cases selected equal fallback. Publication checks
-passed again after reboot~\cite{validation}.
+For allocation, three continuously busy workers shared one guest CPU. We requested equal weights, favored A, favored B, and returned to equal. Each setting lasted five seconds with the first second reserved for settling. Thread CPU clocks independently measured each worker's share. The gate required aggregate service above 80\% of one CPU and each share within five percentage points of target. In the first confirmation trial B received 50.007\% against its 50\% target. All three confirmation trials passed, with a worst settled error of 0.036 percentage points. Across the three attempted series, seven of nine trials passed. Two earlier trials missed sampling deadlines and their traces are preserved~\cite{study}. The pipeline experiment asks a separate question about workers that may block.
 
-Three clean post-reboot allocation trials placed continuously busy workers
-on CPU 1 and control on CPU 0: equal, favor-A, favor-B, equal, five seconds
-each. Thread CPU clocks measured service; the fixed gate omitted the first
-second, allowed five percentage points of error, and required aggregate
-service above 80\% of one CPU. All passed, worst error 0.415 percentage points
-against favored/other targets 50/25\%. An earlier series failed when a
-264.6 ms refresh gap correctly triggered expiry; concurrent installation may
-have contributed, but causation is unproven. Its evidence and unchanged
-criteria remain. Controlled busy-worker shares do not predict pipeline shares.
+\paragraph{Workload and controls.}
+The guest ran Linux \texttt{7.0.0-48-generic} on six ARM64 virtual CPUs. Workers shared CPU 1. The producer, observer and controller used CPU 0. Each queue held eight waiting requests. Every request carried 3.6 million synthetic loop iterations. The three per-stage iteration counts were $400{,}000$ times $(2,3,4)$, $(4,2,3)$, or $(3,4,2)$. We changed the vector for newly offered requests every three seconds, with six phases per run. An older request retained its own vector while waiting. We offered 40, 105 or 160 requests/s. Within each phase, arrivals could vary by up to 10\% of a nominal interarrival period around their scheduled times. The first request of each phase stayed on the boundary.
 
-Nine replay/observation cases, seven integrated modes, and two deliberate
-controller-death tests passed their respective gates. Diagnostic BPF traces
-linked published tuples to kernel consumption. Earlier calibration exposed a
-terminal-counter race; its fix preceded current validation and fresh calibration.
-All fault and failed-development receipts remain~\cite{validation}.
+Each block at each load replayed the same manifest under seven policies in randomized order. Default Linux ran the controller without applying weights. Equal BPF used equal weights, static BPF used a calibrated vector, cost BPF used measured cost, and frozen BPF multiplied cost by calibrated constants. Full BPF used both live inputs. Nice applied the full controller through Linux priorities. All conditions used the same sampling and logging. Equal BPF versus Linux measures the change in scheduling mechanism at equal preferences. Each H2 comparison specifically tests what live queue readings add to cost.
 
-\section{Evaluation method}
-\paragraph{Setup and controls.}
-Workers share CPU 1; producer, observer, and controller use CPU 0. Queues hold
-eight items. Quiet/contended/queue-building labels denote 40/105/160 requests/s,
-not assumed states: an earlier diagnostic pilot observed full queues in
-0/2.5/95.8\% of snapshots, respectively. Each evaluation run has six 3-second
-phases and 10\% bounded interarrival jitter. All seven modes retain 20 ms
-observation/control and CSV logging; Linux runs the full policy dry. Primary
-trials omit kernel ring events, whose consumption proof comes from separate
-integration runs.
+Calibration used 48 separate trials and scored all three directions of bottleneck change. It selected static weights $(750,1000,1250)$ and frozen cost multipliers $(1,1,1.5)$. A separate 18-run variance pilot sized the study before held-out measurements. The rule targeted an approximate 95\% half-width of 10\% of the cost-only mean using three paired observations at each load. The middle load called for 62 pairs. The prespecified cap was 30, applied at every load. This produced 30 blocks $\times$ three loads $\times$ seven policies, or 630 trials. All three stages of the experiment used distinct seeds. An interrupted campaign is retained separately and contributes no observations.
 
-Calibration-003 completed 48 runs: two blocks, three regimes, four candidates
-per family. Mean within-block/regime ratios to the index-zero reference
-selected static $(600,900,1500)$ and frozen $(1,1,1.25)$, with scores
-0.98944 and 0.98542. These are finite-grid calibration scores, not held-out
-benefits or global optima; the frozen C factor is a 25\% cost-score bias,
-not a CPU-share promise~\cite{calibration}.
-
-\paragraph{Outcome and uncertainty.}
-For intended arrival $a_j$, completion $d_j$, offered transition $t_k$, and
-$W=1.5$ s, the clipped unfinished-request area is
-\begin{equation}
-A_k=\sum_j[\min(d_j,t_k+W)-\max(a_j,t_k)]_+.
-\end{equation}
-Here $[z]_+=\max(z,0)$. The primary is each run's mean over five transition
-windows, in request$\cdot$ms;
-carry-in/out and ingress waiting count. Stage-local cohort lag does not shift
-the windows. Independent clipping/event-sweep calculations agree; full-drain
-area separately equals summed latency. Per-run mean/p95/p99 latency and
-completed throughput are secondary outcomes.
-
-Three cost/full pilot pairs per regime set the prespecified 10--30-block
-precision heuristic. Contended variance requested 2,395 blocks, so the frozen
-design uses its cap: 30 paired blocks $\times$ three regimes $\times$ seven
-modes = 630 runs. Precision/power is not guaranteed; H1/H3 variance was not
-separately estimated. Mode order is randomized within blocks; calibration,
-pilot, and evaluation use separate seeds. Analysis uses 20,000 whole-block
-paired bootstrap resamples, reporting unadjusted exploratory 95\% intervals
-for 15 regime/contrast combinations. Relative effects average paired
-percent changes. Failures remain recorded; missing planned pairs suppress
-comparisons rather than producing completed-only estimates~\cite{evaluation}.
-
-\paragraph{Failed campaigns and fresh execution.}
-An earlier campaign paused after 111 workloads: a strict nice-readback check
-rejected a completed worker. A documented analysis-only correction accepted
-one corroborated pre-write exit skip without inventing its actual priority or
-exit time. A later driver interruption retained completed trial 119. A VM
-reboot then left trial 191 incomplete and damaged trials 189--190.
-These entire interrupted campaigns and failures are retained as engineering
-evidence; none enters the final primary sample~\cite{amendment}.
-Fresh evaluation-003 repeated the full frozen 630-run design with identical
-specifications, order, constants, binaries, and block count. Between-run
-persistence was added: raw-file fsync precedes atomic progress publication.
-No held-out effects informed the restart. This changes inter-run I/O, not
-measured workload code, and is not a host-storage durability guarantee.
-
-\section{Results and interpretation}
-All 630 fresh trials passed completion, identity, analysis, and cleanup gates:
-30 paired blocks per contrast/regime, no excluded runs, and no lifecycle-skip
-exceptions in this primary sample. Validity fallbacks remain part of measured
-behavior, including 11 expired-observation controller ticks~\cite{evaluation}.
-
-\begin{figure*}[t]
-\centering
-\includegraphics[width=\textwidth]{figures/paired-percentage-effects.pdf}
-\caption{All 15 primary contrasts: mean within-block percentage change in each
-run's mean 1.5 s unfinished-request area. Negative favors the first condition.
-Panels have independent scales; $n=30$ whole-run pairs each. Intervals are
-unadjusted 95\% paired bootstrap intervals (20,000 resamples), not equivalence
-bounds. Every interval includes zero. Absolute effects are preserved in the
-analysis CSV~\cite{evaluation}.}
-\label{fig:effects}
-\end{figure*}
-
-Figure~\ref{fig:effects} resolves no advantage for cost adaptation (H1), live
-queue correction (either H2 contrast), equal-BPF versus Linux, or full-BPF
-versus nice (H3). Primary full-minus-cost differences are $-48.6$
-$[-124.4,0.9]$, $-84.7$ $[-441.9,215.4]$, and $-12{,}102.8$
-$[-27{,}956.2,1{,}505.6]$ request$\cdot$ms for quiet, contended, and
-queue-building loads. Corresponding mean paired percentage changes are
-$-3.77\%$ $[-9.22,0.26]$, $+5.00\%$ $[-8.06,19.49]$, and
-$-2.09\%$ $[-5.11,0.64]$.
-Full-minus-frozen at queue-building load is $-0.04\%$ $[-2.41,2.24]$;
-full-minus-nice is $-0.23\%$ $[-2.93,2.38]$. These intervals allow improvement
-and degradation; crossing zero does not establish equivalence.
-
-Heterogeneous control areas matter: contended full-minus-cost is negative in
-absolute area but positive in mean paired percentage; H1 likewise averages
-$-507$ request$\cdot$ms but $+8.77\%$, both uncertain.
-A mean of paired ratios is a different estimand from an absolute difference
-or ratio of group means. No outlier was removed.
-
-\begin{table}[t]
-\centering
+\begin{table*}[t]
+\centering\small
 \begin{tabular}{lrrr}
 \toprule
-Mode & Mean ms & p99 ms & Req/s\\
+First policy minus second & 40 requests/s & 105 requests/s & 160 requests/s\\
 \midrule
-\multicolumn{4}{l}{Quiet (40 offered/s)}\\
-Cost & 10.63 & 31.67 & 40.03\\
-Full & 10.23 & 15.34 & 40.03\\
-Nice & 10.25 & 15.86 & 40.03\\
-\midrule
-\multicolumn{4}{l}{Contended (105 offered/s)}\\
-Cost & 10.29 & 51.54 & 104.98\\
-Full & 10.74 & 59.34 & 105.00\\
-Nice & 16.42 & 75.97 & 104.86\\
-\midrule
-\multicolumn{4}{l}{Queue building (160 offered/s)}\\
-Cost & 2116.95 & 4089.38 & 130.37\\
-Full & 2051.15 & 4009.61 & 130.79\\
-Nice & 2059.47 & 3978.83 & 131.05\\
+\pairedrows
 \bottomrule
 \end{tabular}
-\caption{Selected secondary summaries for cost, full, and nice. Entries average
-30 whole-run means, p99s, or drained throughputs; p99 is not a pooled percentile.
-These descriptive means are not paired-effect intervals. Figure~\ref{fig:cdfs}
-shows all seven modes' latency distributions.}
-\label{tab:secondary}
-\end{table}
+\caption{Paired differences in unfinished-request area (request-ms). Each cell gives the mean and its unadjusted 95\% interval across 30 workload pairs. Negative values favor the first policy. Dividing by 1,500 gives the mean difference in the number of unfinished requests during a scoring window.}
+\label{tab:paired}
+\end{table*}
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{lrrrrr}
+\toprule
+Offered/s & Completed/s & Worker CPU ms/request & Two runnable (\%) & A missed window & C missed window\\
+\midrule
+\diagnosticrows
+\bottomrule
+\end{tabular}
+\caption{Full-policy diagnostics at each load. Throughput and CPU service are means over whole runs. The fourth column reports the mean fraction of observed time with at least two OS-runnable workers. The last two columns count windows that had already closed by the time the stage began work from the new phase, out of 150 windows per load. Window counts describe timing opportunity. The experimental replicate remains the whole run.}
+\label{tab:diagnostics}
+\end{table*}
+
+\paragraph{Outcome and inference.}
+Let $a_j$ be the intended arrival of request $j$, $d_j$ its completion at C, $t$ the offered workload change and $W=1.5$ s. We score
+\begin{equation}
+A(t)=\sum_j \big[\min(d_j,t+W)-\max(a_j,t)\big]_+ .
+\end{equation}
+This counts time spent unfinished by every request overlapping the window, including ingress waiting, carry-in and carry-out. Ten unfinished requests for 100 ms contribute 1,000 request-ms. Each run contributes one mean across five windows. We subtract paired whole-run scores and take the mean across 30 blocks. We report percentile intervals from 20,000 seeded paired bootstrap draws. Fifteen intervals are unadjusted for multiple comparisons. The verifier checks identical workloads within blocks, every completion, raw evidence hashes and scheduler cleanup. Per-run throughput and end-to-end latency are secondary measures~\cite{study}.
+
+\subsection{Held-out results}
+\input{performance}
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/latency-cdfs.pdf}
-\caption{Descriptive mean of 30 per-run empirical latency CDFs per condition,
-equally weighted. Independent logarithmic latency axes retain full observed
-support. No confidence intervals, pooled requests, trimming, or additional
-hypothesis tests; all 630 runs are included~\cite{distributions}.}
-\label{fig:cdfs}
+\caption{End-to-end latency from intended arrival to completion at C. A curve gives the fraction finished within each latency, giving equal weight to the 30 runs of a policy at that load. The panels have separate logarithmic latency ranges and include every completed request.}
+\label{fig:cdf}
 \end{figure*}
 
-Table~\ref{tab:secondary} shows roughly 131 completions/s under 160/s offered,
-with approximately 4 s run-p99 latency. Full mode's sampled ingress-full dwell
-averaged 0.00/0.33/97.87\% across the three loads; at least two workers were
-OS-runnable for 29.24/70.59/99.60\% of sampled time. Thus the largest load has
-both competition and sustained backlog. Changing preferences cannot create
-processing capacity.
+\section{Discussion}
+\input{interpretation}
 
-Queue-building full mode used 7.647 ms total stage CPU per completed request,
-consistent with about 130.8/s on one CPU. Healthy observation-to-backend-completion
-lag averaged 10.515 ms, versus 1.976/2.022/2.046 s offered-to-A/B/C cohort lags.
-Relative to cost mode, sampled A sleeping with a full downstream queue fell
-from 11.29\% to 0.446\%, and B queue-full dwell from 33.00\% to 2.626\%;
-cumulative runnable delay rose. These associations describe redistribution
-of waiting under overload. They do not identify exact kernel blocking causes,
-kernel consumption times, or a causal performance benefit~\cite{evaluation}.
+\paragraph{Limits.}
+The workload has one in-order pipeline, a fixed sequence of expensive stages and one shared worker CPU. Matching controls differences in offered work and randomizing policy order helps with time trends. The VM can still deschedule its virtual CPUs. Guest load is recorded, while the host processing cap and load were unavailable. We had no native-Linux comparison. The shared observer and controller consume a separate guest CPU. These design choices bound what the results say about other applications, multicore execution and total system overhead. The three-pair sizing pilot and the budget cap limit precision. A zero-crossing interval leaves effects in either direction compatible with the observations.
 
-The predefined first-block queue-building/full trace drains in 22.371 s;
-its last cohort reaches C 3.708 s after the offered transition, exceeding the
-1.5 s metric window. The controller produced 1,090 distinct healthy vectors,
-but queueing separates offered and stage-local transitions. This is diagnostic
-association, not proof of why effects are small~\cite{distributions}.
-Figure~\ref{fig:cdfs} retains the long latency tails without treating requests
-as independent experimental replicates.
+\section{Conclusion and reproducibility}
+\conclusionFinding{}
 
-\paragraph{Measured overhead.}
-Nine separate overhead runs passed: observer CPU 133--157 ms
-(0.68--0.80\% of its wall span), controller CPU 117--138 ms. Observer accounting
-includes publication, CSV, wakeups, and sync. Eight BPF runs had median
-update/readback 1.50--1.75 $\mu$s. In three diagnostic runs, mean
-observation-to-update-begin lag was 10.07--10.34 ms and first consumption since
-update begin 0.969--1.139 ms over 902 observed epochs/run; absent epochs
-receive no invented latency.
+The project's repository is \url{https://github.com/hpaliwal8/BackpressureOS} (private). The study directory \path{results/vm-final-eval-20261211-tGsDKmev/} contains \path{REPRODUCE.md}, the exact implementation in \path{steps-confirmation/source.tar.gz}, the four measured binaries and frozen input plans. The archive supplies a buildable copy independent of GitHub access. On a compatible guest, set \texttt{LINUX\_TREE} to a disposable matching kernel tree and run \texttt{make build bpf loader}. The guide gives the finite live command and full campaign recipe. The implementation base is \texttt{1b3c340e}. We matched all 28 frozen repository source hashes to the archive~\cite{study}.
 
-Three diagnostics-on/off pairs changed area by $+6.88\%$ $[-3.07,25.59]$
-and mean latency by $+13.80\%$ $[-1.70,32.24]$ (descriptive 95\% intervals).
-This sample establishes neither negligible cost nor improvement. Single
-equal/full BPF profiles measured 17.45/14.30 ms callback runtime; profiling
-perturbs execution and excludes kernel work outside BPF. These components
-are not total scheduler overhead~\cite{overhead}.
+To reproduce the paired results offline, set \texttt{S} to the study directory above and install Matplotlib. Run this from the project root, using a fresh output directory.
+\begin{verbatim}
+python3 scripts/analyze_campaign.py \
+  --plan "$S/evaluation/plan.json" \
+  --output results/reproduced-analysis
+\end{verbatim}
 
-\section{Limitations, conclusion, and reproducibility}
-Blocking and cohort demand change runnable work; weights are not CPU
-reservations. A transient pilot CPU/request increase coincided with queue spill
-despite identical operations. Host interference, cache/frequency behavior, and
-policy effects cannot be separated from these traces. Guest affinity does not
-control the host; fixed cohort order, synthetic CPU work, unadjusted intervals,
-and the sample-size cap limit generalization and precision.
-
-Coherent actuation and reproducible allocation are established on this VM.
-The 630-run experiment does not resolve an adaptive pipeline advantage;
-it also does not prove absence of a useful effect elsewhere.
-Raw data, commands, source archives, binary/manifest hashes, and cleanup
-receipts identify the evidence. The fresh plan SHA-256 begins
-\texttt{7c903bd4f11d38f5}; Git base \texttt{b2959cd4} has archived dirty-source
-changes. \path{docs/REPRODUCE.md} gives exact commands; build with
-\texttt{cargo build --release --workspace}, \texttt{make bpf}, and
-\texttt{make loader} against the recorded kernel tree.
-
-The GPL-2.0 virtual-time foundation is Linux v6.17 \texttt{scx\_simple}
-(Meta Platforms, Tejun Heo, David Vernet). Project changes add feedback,
-coherent controls, Rust replay, and validation. ChatGPT/Codex assisted coding,
-debugging, validation, analysis, and drafting; the student must independently
-understand, verify, and review the work.
-Implementation: \url{https://github.com/hpaliwal8/BackpressureOS} (private).
-\pending{actual $\leq$5-minute Zoom recording/link; instructor implementation
-and recording access; student technical and
-submission review}.
+The weighted virtual-time foundation derives from Linux \texttt{scx\_simple} (GPL-2.0). The project adds pipeline feedback, coherent weights, CPU accounting, replay and measurement. ChatGPT/Codex assisted implementation, debugging, analysis and drafting. Student technical review and instructor access verification are pending.
 
 \bibliographystyle{plain}
 \bibliography{references}

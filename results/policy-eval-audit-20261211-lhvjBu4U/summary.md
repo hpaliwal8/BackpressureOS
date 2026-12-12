@@ -1,0 +1,38 @@
+# Scheduling and evaluation audit
+
+The December guest study found higher backlog for full versus cost-only at 105 requests/s. The other 14 primary intervals included zero. This audit reproduced all 15 paired estimates and their unadjusted 95% bootstrap intervals. It found two limits on what the study tells us about adaptation, a gap in calibration coverage, and two ways the current accounting validators can accept incorrect traces. The investigation replayed saved evidence. The December campaign and the later scheduler diagnostics used different binaries. [December study](../vm-reevaluation-20261210-RpyVrITt/summary.md) · [Later build and workload validation](../solo-dispatch-fixes-20261211-ovGmoP60/summary.md) · [Source hashes](provenance.json)
+
+## When could two workers advance requests?
+
+A request moves through A, B and C in order. If just one request is unfinished, at most one stage can advance it. Two unfinished requests are therefore necessary for the scheduler to choose between two stages with useful work to do. An exact sweep from each intended arrival to its recorded compute finish provides an upper bound on this opportunity. It includes work still waiting to enter the pipeline.
+
+| Offered requests/s | Two or more workers marked runnable | Two or more unfinished requests |
+|---:|---:|---:|
+| 40 | 24.86% | 1.41% |
+| 105 | 69.94% | 26.66% |
+| 160 | 86.31% | 99.95% |
+
+The table uses 30 December Linux runs per load. Both columns average each run's fraction of its own offered-to-drained interval. The original runnable statistic was reproduced in every run. It carries each sampled OS state until the next frame, including time spent waking or doing bookkeeping. At 105/s, 69.21% of the combined time labeled as multiple workers runnable fell in intervals with fewer than two unfinished requests. At 40/s this share was 96.14%. This limits interpretation even when the OS state at the original read is correct. Label the statistic as sampled runnable time and report exact request overlap alongside it. A single full-policy 105/s diagnostic on the later build gave 40.47% sampled runnable and 40.34% with two unfinished requests. Its joint overlap still included stretches with fewer than two requests, and that single diagnostic is a different condition from the December Linux controls. [Per-run totals, intersections and source hashes](contention.json) · [Current-build check](current-contention.json) · [Replay](contention.py)
+
+## Did the new work reach the workers during the score window?
+
+The primary score counts unfinished requests in the 1.5 seconds following an offered change. We matched the first request of each new cohort to its recorded start at all three stages for all 3,150 held-out windows. At 160/s the window closed before stage A began the new work in **121 of 150 full-policy windows** and **123 of 150 cost-only windows**. The median delay to A was 3.46 seconds for each policy. Queue pressure can respond to an existing backlog during this time. The controller can first learn a new request's compute cost after the worker processes it.
+
+At 105/s, five full-policy windows and zero cost-only windows ended before A began the new work. These five windows in blocks 23 and 30 contributed **59.5% of the net paired increase** in unfinished-request area for full versus cost-only. All 150 paired windows enter that calculation. Backlog at a transition can reflect the earlier behavior of the policy itself, so this is a description of where the difference occurred. It cannot establish why the backlog arose. Report the number of windows with stage exposure and the time available for adaptation alongside the external outcome. [Raw stage timestamps, offered windows, paired decomposition and hashes](windows.json) · [Replay](windows.py)
+
+## Which bottleneck changes were calibrated?
+
+The most expensive stage always follows C, A, B in order. The initial stage is unscored. The 48 three-phase calibration runs contributed 48 C-to-A changes, 48 A-to-B changes and zero B-to-C changes. The 630 six-phase held-out runs gave those directions 40%, 40% and 20% of the primary endpoint, respectively. Cover all three changes when selecting constants for the next build, for example with a fourth calibration phase or matched rotations of the initial phase.
+
+As an exploratory check, giving the three directions equal weight within each existing held-out run preserved the interval conclusions for all 15 comparisons. Full minus cost-only at 105/s was +18,011 request-ms with an unadjusted 95% interval of +1,502 to +41,460. The prespecified estimate was +18,732 with an interval of +1,571 to +43,301. The check used the same matched blocks and bootstrap settings, retained the originally selected constants, and cannot determine which constants a balanced calibration would have selected. [Counts, hash-verified receipts and paired sensitivity](transitions.json) · [Replay](transitions.py)
+
+## Two checks that accepted corrupted accounting
+
+1. **Virtual time can go backwards between physical runs and still pass full integration.** We reset each worker's virtual-time base to zero at every physical run on a copy of the later full-policy 105/s trace. This preserved every actual CPU counter, the per-grant formula and all in-place renewals. The altered trace regressed at 7,131 of 7,131 return boundaries and was marked fully verified. The original trace had zero regressions. Compare each continuously enrolled worker's next entry base with its previous exit, accounting for unsigned wrap and the legitimate forward wakeup adjustment. [Gate results](gates.json) · [Altered trace](altered/reset-debt.kernel.csv.gz)
+2. **The allocation probe can pass with one active worker charged zero CPU.** We set stage C's kernel execution counter to a constant on a copy of a three-stage competition trial. Its independent thread clock still gained 1.502 seconds and the probe reported verified CPU charging. The genuine trace charged C 1.503 seconds. Compare each worker's kernel counters with that worker's independently timestamped thread clock. Across seven original allocation trials, all 21,090 bracketed reads agreed with the recorded kernel bounds. Six edge reads lacked a bracket. [Gate results](gates.json) · [Altered trace](altered/zero-c-service.kernel.csv.gz) · [Original clock comparisons](competition.json) · [Fault replay](gates.py)
+
+## How long did a 1 ms grant last on this VM?
+
+Three passing competition trials had two or three continually runnable workers in each settled phase. Across 12,099 fully contained, exhausted 1 ms grants ending in a physical stop, median kernel-accounted CPU was **1.999 ms** and **93.31%** used at least 1.5 ms. The calculation subtracts task execution counters within a single grant and excludes in-place renewals. The long-run CPU shares passed the allocation checks. This is measured decision timing on this guest. Reporting the observed timing alongside the configured slice would make sub-millisecond response claims testable. The ordinary December runs have no per-dispatch trace for attributing a performance difference to this effect. [Distributions and input hashes](competition.json) · [Replay](competition.py)
+
+Each replay script prints its JSON result when run with Python 3 from the original checkout. The evidence includes the original compressed source snapshot and the difference for the weight-step validator in the reviewed tree. The two altered CSVs are diagnostic copies, with decompressed SHA-256 values in the fault results. [Archived sources](../solo-dispatch-fixes-20261211-ovGmoP60/final/full-105/source.tar.gz) · [Validator difference](weight-step-validator.diff)

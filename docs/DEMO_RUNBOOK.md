@@ -1,5 +1,7 @@
 # BackpressureOS final demo runbook — Zoom pending
 
+For the course recording, use the current script. It shows the 1,500-request workload, launches the real scheduler on camera and checks the completion count from that run. The checked rehearsal took 25.52 seconds. The technical capture instructions and earlier rehearsal record follow below. [Current recording script](../output/presentation-script.md) · [Verified rehearsal](../results/vm-final-eval-20261211-tGsDKmev/terminal-rehearsal.json)
+
 Target: a real Zoom recording of about **4 minutes 30 seconds**, never more than
 5 minutes, presented by Hitansh Paliwal for CSE 506. This is preparation, not a
 recording. The actual [terminal rehearsal](../results/demo/rehearsal-001/verification.json)

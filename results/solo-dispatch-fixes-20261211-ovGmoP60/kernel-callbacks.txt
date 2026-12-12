@@ -1,0 +1,119 @@
+  1611	
+  1612		/*
+  1613		 * A currently running task which is going off @rq first gets dequeued
+  1614		 * and then stops running. As we want running <-> stopping transitions
+  1615		 * to be contained within runnable <-> quiescent transitions, trigger
+  1616		 * ->stopping() early here instead of in put_prev_task_scx().
+  1617		 *
+  1618		 * @p may go through multiple stopping <-> running transitions between
+  1619		 * here and put_prev_task_scx() if task attribute changes occur while
+  1620		 * balance_one() leaves @rq unlocked. However, they don't contain any
+  1621		 * information meaningful to the BPF scheduler and can be suppressed by
+  1622		 * skipping the callbacks if the task is !QUEUED.
+  1623		 */
+  1624		if (SCX_HAS_OP(sch, stopping) && task_current(rq, p)) {
+  1625			update_curr_scx(rq);
+  1626			SCX_CALL_OP_TASK(sch, SCX_KF_REST, stopping, rq, p, false);
+  1627		}
+  1628	
+  1629		if (SCX_HAS_OP(sch, quiescent) && !task_on_rq_migrating(p))
+  1630			SCX_CALL_OP_TASK(sch, SCX_KF_REST, quiescent, rq, p, deq_flags);
+  2187	static int balance_one(struct rq *rq, struct task_struct *prev)
+  2188	{
+  2189		struct scx_sched *sch = scx_root;
+  2190		struct scx_dsp_ctx *dspc = this_cpu_ptr(scx_dsp_ctx);
+  2191		bool prev_on_scx = prev->sched_class == &ext_sched_class;
+  2192		bool prev_on_rq = prev->scx.flags & SCX_TASK_QUEUED;
+  2193		int nr_loops = SCX_DSP_MAX_LOOPS;
+  2194	
+  2195		lockdep_assert_rq_held(rq);
+  2196		rq->scx.flags |= SCX_RQ_IN_BALANCE;
+  2197		rq->scx.flags &= ~SCX_RQ_BAL_KEEP;
+  2198	
+  2199		if ((sch->ops.flags & SCX_OPS_HAS_CPU_PREEMPT) &&
+  2200		    unlikely(rq->scx.cpu_released)) {
+  2201			/*
+  2202			 * If the previous sched_class for the current CPU was not SCX,
+  2203			 * notify the BPF scheduler that it again has control of the
+  2204			 * core. This callback complements ->cpu_release(), which is
+  2205			 * emitted in switch_class().
+  2206			 */
+  2207			if (SCX_HAS_OP(sch, cpu_acquire))
+  2208				SCX_CALL_OP(sch, SCX_KF_REST, cpu_acquire, rq,
+  2209					    cpu_of(rq), NULL);
+  2210			rq->scx.cpu_released = false;
+  2255	
+  2256		dspc->rq = rq;
+  2257	
+  2258		/*
+  2259		 * The dispatch loop. Because flush_dispatch_buf() may drop the rq lock,
+  2260		 * the local DSQ might still end up empty after a successful
+  2261		 * ops.dispatch(). If the local DSQ is empty even after ops.dispatch()
+  2262		 * produced some tasks, retry. The BPF scheduler may depend on this
+  2263		 * looping behavior to simplify its implementation.
+  2264		 */
+  2265		do {
+  2266			dspc->nr_tasks = 0;
+  2267	
+  2268			SCX_CALL_OP(sch, SCX_KF_DISPATCH, dispatch, rq,
+  2269				    cpu_of(rq), prev_on_scx ? prev : NULL);
+  2270	
+  2271			flush_dispatch_buf(sch, rq);
+  2272	
+  2273			if (prev_on_rq && prev->scx.slice) {
+  2274				rq->scx.flags |= SCX_RQ_BAL_KEEP;
+  2275				goto has_tasks;
+  2276			}
+  2277			if (rq->scx.local_dsq.nr)
+  2278				goto has_tasks;
+  2279			if (consume_global_dsq(sch, rq))
+  2280				goto has_tasks;
+  2281	
+  2282			/*
+  2283			 * ops.dispatch() can trap us in this loop by repeatedly
+  2284			 * dispatching ineligible tasks. Break out once in a while to
+  2285			 * allow the watchdog to run. As IRQ can't be enabled in
+  2455	static void put_prev_task_scx(struct rq *rq, struct task_struct *p,
+  2456				      struct task_struct *next)
+  2457	{
+  2458		struct scx_sched *sch = scx_root;
+  2459	
+  2460		/* see kick_sync_wait_bal_cb() */
+  2461		smp_store_release(&rq->scx.kick_sync, rq->scx.kick_sync + 1);
+  2462	
+  2463		update_curr_scx(rq);
+  2464	
+  2465		/* see dequeue_task_scx() on why we skip when !QUEUED */
+  2466		if (SCX_HAS_OP(sch, stopping) && (p->scx.flags & SCX_TASK_QUEUED))
+  2467			SCX_CALL_OP_TASK(sch, SCX_KF_REST, stopping, rq, p, true);
+  2468	
+  2469		if (p->scx.flags & SCX_TASK_QUEUED) {
+  6667	/**
+  6668	 * scx_bpf_task_set_slice - Set task's time slice
+  6669	 * @p: task of interest
+  6670	 * @slice: time slice to set in nsecs
+  6671	 *
+  6672	 * Set @p's time slice to @slice. Returns %true on success, %false if the
+  6673	 * calling scheduler doesn't have authority over @p.
+  6674	 */
+  6675	__bpf_kfunc bool scx_bpf_task_set_slice(struct task_struct *p, u64 slice)
+  6676	{
+  6677		p->scx.slice = slice;
+  6678		return true;
+  6679	}
+  6680	
+  6681	/**
+  6682	 * scx_bpf_task_set_dsq_vtime - Set task's virtual time for DSQ ordering
+  6683	 * @p: task of interest
+  6684	 * @vtime: virtual time to set
+  6685	 *
+  6686	 * Set @p's virtual time to @vtime. Returns %true on success, %false if the
+  6687	 * calling scheduler doesn't have authority over @p.
+  6688	 */
+  6689	__bpf_kfunc bool scx_bpf_task_set_dsq_vtime(struct task_struct *p, u64 vtime)
+  6690	{
+  6691		p->scx.dsq_vtime = vtime;
+  6692		return true;
+  6693	}
+  6694	
+  6695	static void scx_kick_cpu(struct scx_sched *sch, s32 cpu, u64 flags)

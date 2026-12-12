@@ -22,10 +22,10 @@ with `BPF_MAP_LOOKUP_ELEM`. `WeightPublisher` is the shared Rust implementation
 used by the controller and validation harness. It checks the map type, key
 size, value size, and capacity, rejecting old map layouts before writing.
 
-In `bpos_running`, the BPF reader acquires that slot's `bpf_spin_lock`, copies
+At the start of a run and on each in-place slice renewal, BPF acquires that slot's `bpf_spin_lock`, copies
 `present` and the complete vector to local storage, and releases the lock.
 There are no helper calls inside the critical section. It then checks the
-copied tuple and saves its effective weight for `bpos_stopping` to charge.
+copied tuple and saves its effective weight for the next accounting interval.
 The stage index is read once and bounds-checked before use.
 
 The matching kernel's `array_map_update_elem()` calls
@@ -69,25 +69,46 @@ by deleting registrations while the workers continue to run. A null weight-map
 lookup has a defensive fallback but is unreachable for this valid array schema;
 that branch is not claimed as separately fault-injected.
 
-Expiry is checked when a running callback reads the tuple. A currently executing
-run keeps the weight saved at its start. No callback means no timer-driven
-weight change. A fresh publication can still carry stale observations: solving
-that is M3, and this change does not mark the existing telemetry protocol healthy.
+Expiry is checked whenever the scheduler starts or renews a worker's grant.
+Each grant uses the weight read at its start. An uninterrupted CPU-bound worker
+can therefore consume a new publication or discover expiry at its next renewal.
+The controller checks observation freshness separately.
 
 ## Diagnostics and lifetime
 
-The loader's optional `--events FILE` enables a ring buffer containing one row
-per stopping callback. Each row includes the whole tuple consumed at running,
-read start/end times, effective weight/reason, TID/stage/CPU, actual run interval,
-assigned and remaining slice, runnable flag, and whether custom enqueue preceded
-this execution. A zero marker means no custom enqueue preceded that run; it
-does not by itself prove a particular kernel idle path. Dispatch/move counters
-and the kernel path marker provide complementary evidence.
+The loader's optional `--events FILE` records one row per accounting interval.
+`renewed=1` marks an interval ending in an in-place renewal and `renewed=0`
+marks a stopping callback. Each row includes the publication, read and interval
+timestamps, effective weight and reason, task and CPU identity, slice endpoints
+and runnable flag. The custom enqueue flag describes how the physical run began
+and carries through its renewals.
+
+The scheduler snapshots Linux's per-task `se.sum_exec_runtime` counter at
+the start and end of each interval. Virtual time increases by the integer part of
+`(exec_stop_ns - exec_start_ns) * 1000 / effective_weight`. Linux updates
+this execution counter before calling stopping, including when a worker
+blocks with time left on its slice. Diagnostics record both counter readings
+and the task's virtual time immediately before and after the charge. The
+analyzers replay each update, including unsigned 64-bit virtual-time wrap.
+The previous interval's ending counter is also the next renewal's starting
+counter. On a blocking dequeue, Linux can add a final CPU increment after its
+stopping callback. On that worker's next run, BP-OS adds this increment to its
+wakeup virtual time using the previous weight. Diagnostics record the extra CPU
+as `resume_cpu_ns` and the base virtual time as `resume_vtime_before`. Task
+enrollment resets this carry. Accounting coverage ends at the last recorded stop.
+
+When Linux asks for the next worker, the running worker is still outside the
+shared dispatch queue. BP-OS projects its virtual time with the CPU it has used
+in the current interval. When the queue is empty or the projection is earlier
+than the first waiter's virtual time, BP-OS charges that interval and gives
+the current worker another 1 ms grant on CPU. Otherwise a queued worker runs
+and the stopping callback charges the outgoing interval. Direct dispatch to an
+idle CPU and the last-worker local fallback also use grants of at most 1 ms.
 
 Dropped events and task-storage allocation failures are counted. Verification
-requires both counters to be zero and the event count to equal stopping
-callbacks. Ring emission is optional; snapshot, path tracking, and counters
-still have overhead. These runs do not quantify that overhead.
+requires both counters to be zero. The number of rows of each kind must match
+the corresponding stopping and renewal counters. Snapshot collection and
+callback counters are active with the ring disabled.
 
 The loader refuses existing schedulers and project pins. An ownership guard
 removes only pins this instance successfully created, after its struct_ops link
@@ -107,17 +128,20 @@ LINUX_TREE=/home/vboxuser/linux make bpf
 make loader
 sudo python3 scripts/weight_step.py --suite publication --output results/m1/NEW-RUN
 sudo python3 scripts/weight_step.py --suite steps --output results/weight-step/NEW-RUN
+sudo python3 scripts/weight_step.py --suite competition --output results/competition/NEW-RUN
+sudo python3 scripts/weight_step.py --suite solo --output results/solo/NEW-RUN
 python3 scripts/analyze_weight_step.py results/weight-step/NEW-RUN
+python3 scripts/analyze_weight_step.py results/competition/NEW-RUN
 python3 -m unittest discover -s scripts -p 'test_weight_analysis.py'
 ```
 
-The runner pins three independent, continuously busy workers to CPU 1, and the
+The runner pins three independent workers to CPU 1, and the
 publisher, monitor, and loader to CPU 0. Other distinct available CPUs can be
 specified explicitly. Only workers enroll in SCHED_EXT. CPU time is measured
 using POSIX per-thread CPU clocks obtained with `pthread_getcpuclockid`, sampled
-from the control thread every approximately 20 ms. Workers perform no sleeping,
-blocking, logging, or sampling inside the measured compute loop. `/proc` samples
-verify `R` state, CPU, and policy 7; kernel stopping events check runnable state.
+from the control thread every approximately 20 ms. Active workers continuously
+compute. The competition suite parks C for its two-worker phases. The analyzer
+checks each worker's expected state, CPU and policy 7.
 
 M1 alternates distinct valid tuples at a requested 100 µs cadence, then injects
 absent, invalid, zero/future/stale timestamp, missing-registration, and invalid
@@ -142,6 +166,20 @@ normalized weight; aggregate service must consume at least 80% of the guest CPU.
 All settled state samples must be runnable/enrolled, with no blocked kernel run.
 The expiry phase uses a 100 ms initial exclusion for its reason checks and one
 unequal publication; every read after its 250 ms deadline must use equal weights.
+
+The competition suite also runs three independent trials. With C asleep,
+it requests 80/20 and then 20/80 of the active workers' CPU. After waking C,
+it requests 70/15/15 and then 15/70/15. It applies the same four-second
+measurement windows, CPU-clock checks, utilization threshold and five-point
+share tolerance. It verifies that only the expected workers appear in the
+kernel trace during each window. Current diagnostic suites also require
+both recorded slice endpoints to be at or below 1 ms.
+
+The solo suite parks B and C while A receives two different live weights and
+then one publication that expires. At least 95% of A's exhausted intervals in
+each settled solo window must end in an in-place renewal. The trace must show
+a renewal carrying A from a valid weight to the equal fallback. The suite
+then wakes B and measures a 20/80 CPU split with C still asleep.
 
 Every run saves source revision, dirty diff, a source archive and hashes,
 executable hashes, environment, exact commands, raw publications/readbacks,

@@ -682,11 +682,13 @@ fn run() -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let mut csv = File::create_new(&c.output)?;
-    writeln!(csv,"time_ns,epoch,backend,run_id,source_pid,health,observed_mono_ns,observation_age_ms,weight_a,weight_b,weight_c,queued_a,queued_b,queued_c,held_a,held_b,held_c,completed,sample_age_a_ms,sample_age_b_ms,sample_age_c_ms,update_begin_ns,update_end_ns,backend_update_us,map_update_us,backend_ok,published_a,published_b,published_c,requested_nice_a,requested_nice_b,requested_nice_c,actual_nice_a,actual_nice_b,actual_nice_c,controller_cpu_ns,tick_start_ns,map_publish_begin_ns,map_publish_end_ns")?;
+    let mut csv_row = Vec::with_capacity(512);
+    writeln!(csv,"time_ns,epoch,backend,run_id,source_pid,health,observed_mono_ns,observation_age_ms,weight_a,weight_b,weight_c,queued_a,queued_b,queued_c,held_a,held_b,held_c,completed,sample_age_a_ms,sample_age_b_ms,sample_age_c_ms,update_begin_ns,update_end_ns,backend_update_us,map_update_us,backend_ok,published_a,published_b,published_c,requested_nice_a,requested_nice_b,requested_nice_c,actual_nice_a,actual_nice_b,actual_nice_c,controller_cpu_ns,tick_start_ns,map_publish_begin_ns,map_publish_end_ns,estimator_ns")?;
     let mut backend = Backend::new(c.backend)?;
     let mut telemetry = None;
     let mut tracking = Tracking::new(&c);
     let start = Instant::now();
+    let accounting_start_ns = mono_ns();
     let start_cpu = process_cpu_ns();
     let mut next = Instant::now();
     let mut epoch = 0u32;
@@ -697,16 +699,16 @@ fn run() -> io::Result<()> {
     while start.elapsed() < Duration::from_secs(c.max_seconds) && !STOP.load(Ordering::Relaxed) {
         let tick_start = mono_ns();
         let (mapping_health, snapshot) = open_current(&mut telemetry, &c.telemetry);
-        let now = mono_ns();
+        let estimator_ns = mono_ns();
         let mut decision = ControlDecision {
             weights: [EQUAL_WEIGHT; STAGES],
             health: mapping_health,
             trusted: None,
-            age_clock_ns: now,
+            age_clock_ns: estimator_ns,
         };
         let mut next_tracking = None;
         if let Some(s) = snapshot.as_ref() {
-            decision.health = snapshot_health(s, now, observation_ttl_ns);
+            decision.health = snapshot_health(s, estimator_ns, observation_ttl_ns);
             if decision.health == "healthy" {
                 decision.health = identity_health(s);
             }
@@ -716,7 +718,7 @@ fn run() -> io::Result<()> {
                     decision.health = "terminal";
                 } else {
                     let mut candidate = tracking.clone();
-                    (decision.weights, decision.health) = candidate.output(s, now, &c);
+                    (decision.weights, decision.health) = candidate.output(s, estimator_ns, &c);
                     next_tracking = Some(candidate);
                 }
             }
@@ -778,12 +780,13 @@ fn run() -> io::Result<()> {
         let publish_begin = optional(publication.map(|(begin, _)| begin));
         let publish_end = optional(publication.map(|(_, end)| end));
         let terminal = health == "terminal";
-        writeln!(csv,"{now},{epoch},{},{},{},{health},{},{age:.6},{},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{update_begin},{update_end},{update_us:.6},{:.6},{},{},{},{},{},{},{},{},{},{},{},{tick_start},{publish_begin},{publish_end}",
+        csv_row.clear();
+        writeln!(csv_row,"{now},{epoch},{},{},{},{health},{},{age:.6},{},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{update_begin},{update_end},{update_us:.6},{:.6},{},{},{},{},{},{},{},{},{},{},{},{tick_start},{publish_begin},{publish_end},{estimator_ns}",
             c.backend.label(),s.run_id,s.source_pid,s.observed_mono_ns,weights[0],weights[1],weights[2],
             s.queued[0],s.queued[1],s.queued[2],s.held[0],s.held[1],s.held[2],s.completed,ages[0],ages[1],ages[2],
             map_update_us,u32::from(applied.is_ok()),
             published[0],published[1],published[2],requested[0],requested[1],requested[2],actual[0],actual[1],actual[2],process_cpu_ns()-start_cpu)?;
-        csv.flush()?;
+        csv.write_all(&csv_row)?;
         applied?;
         if epoch % 50 == 1 || terminal {
             eprintln!(
@@ -823,13 +826,15 @@ fn run() -> io::Result<()> {
         }
     }
     backend.finish(epoch.wrapping_add(1))?;
-    csv.flush()?;
+    csv.sync_data()?;
     if let (Some(map), Some(run_id)) = (telemetry.as_ref(), terminal_run_id) {
         map.acknowledge_terminal(run_id);
     }
+    let cpu_ns = process_cpu_ns() - start_cpu;
+    let wall_ns = mono_ns() - accounting_start_ns;
     eprintln!(
-        "[bpos-controller] ticks={epoch} cpu_ms={:.3} total_update_us={:.3} csv={}",
-        (process_cpu_ns() - start_cpu) as f64 / 1e6,
+        "[bpos-controller] ticks={epoch} cpu_ms={:.3} total_update_us={:.3} cpu_ns={cpu_ns} wall_ns={wall_ns} csv={}",
+        cpu_ns as f64 / 1e6,
         update_total_ns as f64 / 1e3,
         c.output.display()
     );

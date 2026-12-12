@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record a finite, real terminal rehearsal; this is not a Zoom recording.
+"""Run the BackpressureOS scheduler demo and save its terminal output.
 
 Run as the ordinary user after evaluation is quiescent:
   python3 scripts/demo_capture.py --manifest EXISTING.csv --output NEWDIR
@@ -29,7 +29,7 @@ from workload_manifest import load_manifest
 
 
 ROOT = Path(__file__).resolve().parent.parent
-DISCLAIMER = "TERMINAL REHEARSAL, NOT A ZOOM RECORDING; NO PERFORMANCE-BENEFIT INFERENCE."
+TITLE = "BackpressureOS | Three workers on one CPU"
 APP_STATES = {0:"startup", 1:"input-wait", 2:"compute", 3:"push/wait", 4:"finished", 5:"log-I/O"}
 
 
@@ -111,8 +111,7 @@ def age_ms(now, timestamp):
 def render(frame, facts, elapsed, process_status, final=None, error=None, width=132):
     controller, workers = frame["controller"], frame["workers"]
     sched = frame["scheduler"]
-    lines = ["BackpressureOS | TERMINAL REHEARSAL, NOT A ZOOM RECORDING.",
-             "NO PERFORMANCE-BENEFIT INFERENCE. Values below are recorded runtime data.",
+    lines = [TITLE,
              f"UTC {frame['utc']} elapsed={elapsed:.3f}s | display ~0.5s",
              f"Manifest: {facts.get('name','waiting')}   requests={facts.get('requests','?')}   sha256={facts.get('sha256','?')[:16]}",
              "Metadata: "+facts.get("nominal","no verified nominal-rate metadata"),
@@ -163,7 +162,7 @@ class Cast:
         self.started_ns = time.monotonic_ns()
         self.frames = 0
         header = {"version":2, "width":width, "height":height, "timestamp":int(time.time()),
-                  "command":shlex.join(command), "title":DISCLAIMER, "env":{"TERM":"xterm-256color"}}
+                  "command":shlex.join(command), "title":TITLE, "env":{"TERM":"xterm-256color"}}
         self.stream.write(json.dumps(header)+"\n")
         self.stream.flush()
 
@@ -226,7 +225,8 @@ def capture(args):
     previous_handlers = {}
     result = {"schema":"bpos-terminal-rehearsal-v1", "passed":False, "error":None,
               "is_zoom_recording":False, "performance_benefit_inferred":False,
-              "disclaimer":DISCLAIMER, "commands":[], "actions":actions,
+              "disclaimer":"The terminal capture documents scheduler operation only.",
+              "commands":[], "actions":actions,
               "started_utc":datetime.now(timezone.utc).isoformat(), "original_affinity":sorted(available)}
     facts = {"capture_cpu":4 if 4 in available else "unrestricted"}
     started = time.monotonic()
@@ -401,8 +401,13 @@ def main():
         result = capture(args)
     except (OSError,ValueError) as error:
         parser.exit(2,f"demo_capture: {error}\n")
-    print(json.dumps({"passed":result["passed"],"is_zoom_recording":False,
-                      "output":str(args.output),"error":result["error"]}),flush=True)
+    if sys.stdout.isatty():
+        if result["passed"]:
+            print("Demo passed.")
+        else:
+            print("Demo failed.", safe(result["error"] or f"See {args.output}/verification.json"))
+    else:
+        print(json.dumps({"passed":result["passed"], "output":str(args.output), "error":result["error"]}), flush=True)
     return 0 if result["passed"] else 1
 
 

@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     mpsc, Arc,
 };
 use std::thread::{self, JoinHandle};
@@ -46,13 +46,22 @@ impl Drop for Registration {
 struct Workers {
     stop: Arc<AtomicBool>,
     start: Arc<AtomicBool>,
+    active_workers: Arc<AtomicU32>,
     handles: Vec<JoinHandle<io::Result<()>>>,
 }
 impl Drop for Workers {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop();
         for h in self.handles.drain(..) {
             let _ = h.join();
+        }
+    }
+}
+impl Workers {
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        for handle in &self.handles {
+            handle.thread().unpark();
         }
     }
 }
@@ -62,15 +71,17 @@ struct Worker {
     tid: u32,
     clock: i32,
 }
-fn workers(cpu: usize) -> io::Result<(Workers, Vec<Worker>)> {
+fn workers(cpu: usize, active_workers: u32) -> io::Result<(Workers, Vec<Worker>)> {
     let mut group = Workers {
         stop: Arc::new(AtomicBool::new(false)),
         start: Arc::new(AtomicBool::new(false)),
+        active_workers: Arc::new(AtomicU32::new(active_workers)),
         handles: Vec::new(),
     };
     let (tx, rx) = mpsc::channel();
     for stage in 0..3 {
         let (stop, start, tx) = (group.stop.clone(), group.start.clone(), tx.clone());
+        let active_workers = group.active_workers.clone();
         group.handles.push(thread::spawn(move || {
             let setup = (|| {
                 pin_current_thread(&[cpu])?;
@@ -100,6 +111,10 @@ fn workers(cpu: usize) -> io::Result<(Workers, Vec<Worker>)> {
             }
             let mut value = (stage as u64) + 1;
             while !stop.load(Ordering::Acquire) {
+                if stage >= active_workers.load(Ordering::Acquire) {
+                    thread::park();
+                    continue;
+                }
                 for _ in 0..65_536 {
                     value ^= value << 7;
                     value ^= value >> 9;
@@ -129,6 +144,17 @@ struct Phase {
     weights: [u32; 3],
     kind: &'static str,
 }
+impl Phase {
+    fn active_workers(&self) -> u32 {
+        if self.name.starts_with("solo_") {
+            1
+        } else if self.kind == "pair" {
+            2
+        } else {
+            3
+        }
+    }
+}
 fn phases(suite: &str) -> io::Result<Vec<Phase>> {
     let p = |name, ms, weights, kind| Phase {
         name,
@@ -137,6 +163,18 @@ fn phases(suite: &str) -> io::Result<Vec<Phase>> {
         kind,
     };
     match suite {
+        "solo" => Ok(vec![
+            p("solo_favor_a", 5000, [2000, 500, 500], "live"),
+            p("solo_favor_b", 5000, [500, 2000, 500], "live"),
+            p("solo_expiry", 1500, [2000, 500, 500], "once"),
+            p("pair_favor_b", 5000, [500, 2000, 500], "pair"),
+        ]),
+        "competition" => Ok(vec![
+            p("pair_favor_a", 5000, [2000, 500, 500], "pair"),
+            p("pair_favor_b", 5000, [500, 2000, 500], "pair"),
+            p("three_favor_a", 5000, [2100, 450, 450], "live"),
+            p("three_favor_b", 5000, [450, 2100, 450], "live"),
+        ]),
         "steps" => Ok(vec![
             p("equal_before", 5000, [1000; 3], "live"),
             p("favor_a", 5000, [1500, 750, 750], "live"),
@@ -158,7 +196,9 @@ fn phases(suite: &str) -> io::Result<Vec<Phase>> {
             p("valid_bounds", 500, [2700, 150, 150], "live"),
             p("expiry", 1500, [1500, 750, 750], "once"),
         ]),
-        _ => Err(invalid("suite must be publication or steps")),
+        _ => Err(invalid(
+            "suite must be publication, steps, competition, or solo",
+        )),
     }
 }
 fn csv(path: PathBuf, header: &str) -> io::Result<BufWriter<File>> {
@@ -221,7 +261,7 @@ fn run() -> io::Result<()> {
         output.join("phases.csv"),
         "phase,start_ns,end_ns,kind,w_a,w_b,w_c",
     )?;
-    let (mut group, info) = workers(worker_cpu)?;
+    let (mut group, info) = workers(worker_cpu, phases[0].active_workers())?;
     let mut metadata = csv(
         output.join("workers.csv"),
         "stage,tid,clock_id,worker_cpu,control_cpu",
@@ -237,6 +277,16 @@ fn run() -> io::Result<()> {
     group.start.store(true, Ordering::Release);
     let mut epoch = 1u32; // loader uses epoch 1 for the initial absent publication
     for phase in phases {
+        let active = phase.active_workers();
+        let previous = group.active_workers.swap(active, Ordering::AcqRel);
+        for handle in group
+            .handles
+            .iter()
+            .take(active as usize)
+            .skip(previous as usize)
+        {
+            handle.thread().unpark();
+        }
         for w in &info {
             if phase.kind == "no_stage" {
                 task_map.delete(&w.tid)?;
@@ -330,7 +380,7 @@ fn run() -> io::Result<()> {
         samples.flush()?;
         published.flush()?;
     }
-    group.stop.store(true, Ordering::Release);
+    group.stop();
     for h in group.handles.drain(..) {
         h.join().map_err(|_| invalid("worker panicked"))??;
     }

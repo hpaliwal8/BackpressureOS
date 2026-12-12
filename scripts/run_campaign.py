@@ -24,7 +24,7 @@ import tempfile
 import time
 
 from analyze_integration import analyze_run
-from workload_manifest import frozen_cohorts, frozen_windows_match
+from workload_manifest import FULL_ROTATION_PHASES, frozen_cohorts, frozen_windows_match, scored_bottleneck_changes
 
 ROOT = Path(__file__).resolve().parent.parent
 BINARY_PATHS = ('target/release/bpos-benchmark','target/release/bpos-controller',
@@ -35,6 +35,24 @@ DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+def calibration_issue(constants, binaries, *, require_full_rotation=False):
+    if (not isinstance(constants, dict) or constants.get('calibration_verified') is not True
+            or any(not isinstance(constants.get(k), str) or not constants[k] for k in ('static', 'frozen'))):
+        return 'frozen_calibration_constants_missing_or_invalid'
+    selected = constants.get('binary_sha256')
+    for manifest in (binaries, selected):
+        if (not isinstance(manifest, dict) or set(manifest) != set(BINARY_PATHS)
+                or any(not isinstance(h, str) or not re.fullmatch(r'[0-9a-f]{64}', h)
+                       for h in manifest.values())):
+            return 'calibration_binary_manifest_invalid'
+    if selected != binaries:
+        return 'calibration_binary_hash_mismatch'
+    if require_full_rotation:
+        changes = constants.get('scored_bottleneck_changes_per_run')
+        if not isinstance(changes, list) or any(change not in changes for change in scored_bottleneck_changes(FULL_ROTATION_PHASES)):
+            return 'calibration_missing_bottleneck_change'
+    return None
 
 
 def sync_file(path, dir_fd=None):
@@ -272,11 +290,19 @@ def _run_locked(plan_path, limit):
     plan=json.loads(plan_path.read_text())
     if not plan.get('frozen_before_execution'):
         raise ValueError('plan must be explicitly frozen before execution')
-    expected=plan['binary_sha256']
+    expected=plan.get('binary_sha256')
+    if plan.get('role') in ('pilot', 'evaluation'):
+        constants = plan.get('calibration_constants')
+        issue = calibration_issue(constants, expected,
+            require_full_rotation=plan['configuration'].get('require_full_bottleneck_rotation', False))
+        if issue:
+            raise ValueError(issue)
+        if any(spec.get(k) != constants[k] for spec in plan['runs'] for k in ('static', 'frozen')):
+            raise ValueError('run controls differ from frozen calibration')
     source_expected=plan['runner_source_sha256']
     for p,h in source_expected.items():
         if digest(ROOT/p)!=h:raise ValueError(f'runner source changed after freeze: {p}')
-    if set(expected)!=set(BINARY_PATHS):raise ValueError('freeze must include all four binaries')
+    if not isinstance(expected, dict) or set(expected)!=set(BINARY_PATHS):raise ValueError('freeze must include all four binaries')
     ids=[s['id'] for s in plan['runs']]
     if not ids or len(set(ids))!=len(ids) or any(not re.fullmatch(r'[A-Za-z0-9_-]+',s) for s in ids):
         raise ValueError('plan requires at least one run and unique safe run IDs')

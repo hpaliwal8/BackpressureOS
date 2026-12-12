@@ -69,6 +69,8 @@ def check(spec, path):
             if all(r['queued']=='0' and r['held']=='0' and r['worker_state']=='1' for r in group):
                 seen['empty_with_due_frames'] += 1
                 seen['empty_over_20ms'] += lag > 20_000_000
+                if lag > 20_000_000 and any(edge <= t < edge+1_500_000_000 for edge in edges):
+                    seen['empty_over_20ms_in_scored_windows'] += 1
                 worst_empty = max(worst_empty, value)
     with (path/'weights.csv').open() as stream:
         controls = list(csv.DictReader(stream))
@@ -79,6 +81,7 @@ def check(spec, path):
             'requests':len(arrivals), 'windows':len(edges), 'area_request_ms':sum(direct)/len(direct)/1e6,
             'healthy_frames':seen['healthy_frames'], 'empty_with_due_frames':seen['empty_with_due_frames'],
             'empty_over_20ms':seen['empty_over_20ms'],
+            'empty_over_20ms_in_scored_windows':seen['empty_over_20ms_in_scored_windows'],
             'max_empty_overdue_ms':worst_empty[0]/1e6,'due_at_max_empty':worst_empty[1],
             'max_empty_frame_ns':worst_empty[2], 'max_A_empty_overdue_ms':worst_no_input[0]/1e6,
             'max_frame_gap_ms':worst_gap/1e6,
@@ -91,7 +94,7 @@ def main():
         specs=json.loads((path/'plan.json').read_text())['runs']
         rows=[check(s,path/'runs'/s['id']) for s in specs]
         with (OUT/(campaign+'.csv')).open('w',newline='') as stream:
-            writer=csv.DictWriter(stream,fieldnames=rows[0].keys())
+            writer=csv.DictWriter(stream,fieldnames=rows[0].keys(),lineterminator='\n')
             writer.writeheader()
             writer.writerows(rows)
         print(campaign, len(rows), 'runs:', sum(r['empty_over_20ms']>0 for r in rows),

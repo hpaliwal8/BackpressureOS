@@ -1,0 +1,80 @@
+--- benchmark.rs
++++ targeted.rs
+@@ -221,9 +221,12 @@
+     closed: [bool; 3],
+     snapshot: Snapshot,
+ }
++static POP_WAITS: [AtomicU64;3] = [const { AtomicU64::new(0) }; 3];
++static EMPTY_WAKE: [AtomicU64;3] = [const { AtomicU64::new(0) }; 3];
+ struct Pipeline {
+     state: Mutex<State>,
+-    changed: Condvar,
++    data_ready: [Condvar;3],
++    space_ready: [Condvar;3],
+     cap: usize,
+ }
+ impl Pipeline {
+@@ -237,7 +240,7 @@
+         }
+         while s.queues[stage].len() == self.cap && !s.closed[stage] {
+             s = self
+-                .changed
++                .space_ready[stage]
+                 .wait(s)
+                 .map_err(|_| io::Error::other("pipeline poisoned"))?;
+         }
+@@ -250,27 +253,32 @@
+             s.snapshot.held[i] = 0;
+             s.snapshot.worker_state[i] = 1;
+         }
+-        self.changed.notify_all();
++        self.data_ready[stage].notify_one();
+         Ok(())
+     }
+     fn pop(&self, stage: usize) -> Option<Arc<Job>> {
+         let mut s = self.state.lock().unwrap();
+         s.snapshot.worker_state[stage] = 1;
+         while s.queues[stage].is_empty() && !s.closed[stage] {
+-            s = self.changed.wait(s).unwrap();
++            s = self.data_ready[stage].wait(s).unwrap();
++            POP_WAITS[stage].fetch_add(1, Ordering::Relaxed);
++            if s.queues[stage].is_empty() && !s.closed[stage] {
++                EMPTY_WAKE[stage].fetch_add(1, Ordering::Relaxed);
++            }
+         }
+         let job = s.queues[stage].pop_front()?;
+         s.snapshot.queued[stage] = s.queues[stage].len() as u32;
+         s.snapshot.held[stage] = 1;
+         s.snapshot.worker_state[stage] = 2;
+         s.snapshot.stage_phase[stage] = job.spec.phase;
+-        self.changed.notify_all();
++        self.space_ready[stage].notify_one();
+         Some(job)
+     }
+     fn close(&self, stage: usize) {
+         let mut s = self.state.lock().unwrap();
+         s.closed[stage] = true;
+-        self.changed.notify_all();
++        self.space_ready[stage].notify_all();
++        self.data_ready[stage].notify_all();
+     }
+ }
+ struct Registration {
+@@ -689,7 +697,8 @@
+             closed: [false; 3],
+             snapshot: snap,
+         }),
+-        changed: Condvar::new(),
++        data_ready: std::array::from_fn(|_| Condvar::new()),
++        space_ready: std::array::from_fn(|_| Condvar::new()),
+         cap: c.capacity,
+     });
+     let (ready, started) = mpsc::channel();
+@@ -734,6 +743,7 @@
+     }
+     // Keep fresh terminal observations available until the controller has reset
+     // its backend and flushed its receipt, with a finite standalone/fault limit.
++    eprintln!("input_wait_returns={:?} empty_open_returns={:?}", POP_WAITS.each_ref().map(|a|a.load(Ordering::Relaxed)), EMPTY_WAKE.each_ref().map(|a|a.load(Ordering::Relaxed)));
+     let ack_timeout_ms = if c.require_controller {
+         c.observer_ms + MAX_CONTROLLER_INTERVAL_MS + TERMINAL_ACK_GRACE_MS
+     } else {

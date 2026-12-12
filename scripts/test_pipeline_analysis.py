@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import run_pipeline
-from analyze_pipeline import (ARRIVAL_FIELDS, COMPLETION_FIELDS, analyze,
-                              clipped_area_ns, sweep_area_ns)
+from analyze_pipeline import (ADMISSION_FIELDS, ARRIVAL_FIELDS, COMPLETION_FIELDS, analyze,
+                              clipped_area_ns, sweep_area_ns, sweep_occupancy_ns)
 from workload_manifest import (FIELDS, ITERATIONS, MAX_OPS_PER_MS, MAX_STAGE_ITERATIONS,
                                csv_bytes, frozen_cohorts, frozen_windows_match, generate, load_manifest, write_manifest)
 from validate_pipeline import (arrivals_match_manifest, cold_start_verified, counter_monotonicity,
@@ -36,6 +36,8 @@ class ManifestTests(unittest.TestCase):
             path.write_bytes(csv_bytes(rows))
             cohorts=frozen_cohorts(path,cfg,'test')
             self.assertEqual(cohorts,[(0,0,0),(1,5,2_000_000_000),(2,10,4_000_000_000)])
+            with self.assertRaisesRegex(ValueError, 'omits a scored bottleneck change'):
+                frozen_cohorts(path,dict(cfg, require_full_bottleneck_rotation=True),'test')
             for index,change in [(5,{'offset_ns':2_000_000_001}), (1,{'offset_ns':500_000_000}),
                                  (1,{'iterations_a':9,'iterations_b':6}), (4,{'phase':1})]:
                 changed=list(rows)
@@ -116,6 +118,12 @@ class ManifestTests(unittest.TestCase):
 
 
 class AreaTests(unittest.TestCase):
+    def test_exact_overlap_handles_shared_endpoints_zero_lifetimes_and_clipping(self):
+        lifetimes=[(0,10),(10,20),(3,7),(5,5),(4,6)]
+        self.assertEqual(sweep_occupancy_ns(lifetimes,0,20),(26,4))
+        self.assertEqual(sweep_occupancy_ns(lifetimes,4,6),(6,2))
+        self.assertEqual(sweep_occupancy_ns(lifetimes,10,10),(0,0))
+
     def test_carry_in_carry_out_exact_boundaries_and_zero_duration(self):
         lifetimes = [(0,30),(12,15),(2,10),(20,35),(10,20),(15,15)]
         self.assertEqual(clipped_area_ns(lifetimes,10,20),23)
@@ -193,6 +201,39 @@ class TraceTests(unittest.TestCase):
         self.completions.reverse()
         self.save()
         self.assertEqual(self.result()["primary"],baseline)
+
+    def test_admission_delays_are_checked_without_moving_primary_clock(self):
+        baseline = self.result()["primary"]
+        path = self.root / "admissions.csv"
+        rows = [dict(id=r["id"], attempted_ns=r["intended_ns"]+40, admitted_ns=r["intended_ns"]+50)
+                for r in self.arrivals]
+        self.assertEqual(self.result(require_admissions=True)["status"], "invalid")
+        write_csv(path, ADMISSION_FIELDS, rows)
+        checked = self.result(require_admissions=True)
+        self.assertEqual(checked["status"], "complete")
+        self.assertEqual(checked["primary"], baseline)
+        self.assertEqual(checked["admission_timing"]["intended_to_attempt_ns"]["max"], 40)
+        self.assertEqual(checked["admission_timing"]["attempt_to_admission_ns"]["max"], 10)
+        self.assertEqual(checked["input_sha256"]["admissions"], hashlib.sha256(path.read_bytes()).hexdigest())
+        for change in ({"id": 0}, {"attempted_ns": 1}, {"admitted_ns": 0},
+                       {"admitted_ns": self.completions[1]["finished_ns"]+1}, {"admitted_ns": ""}):
+            with self.subTest(change=change):
+                write_csv(path, ADMISSION_FIELDS, [rows[0], rows[1] | change, *rows[2:]])
+                self.assertIn("invalid_admission_journal", self.codes(self.result()))
+
+    def test_aborted_admission_retains_incomplete_trace(self):
+        self.completions = self.completions[:1]
+        self.save()
+        rows = [dict(id=0, attempted_ns=self.origin, admitted_ns=self.origin+10),
+                dict(id=1, attempted_ns=self.arrivals[1]["intended_ns"], admitted_ns=None)]
+        path = self.root / "admissions.csv"
+        write_csv(path, ADMISSION_FIELDS, rows)
+        checked = self.result()
+        self.assertEqual(checked["status"], "incomplete")
+        self.assertEqual(checked["admission_timing"]["admitted_requests"], 1)
+        write_csv(path, ADMISSION_FIELDS, [])
+        self.assertEqual(self.result()["status"], "incomplete")
+        self.assertIsNone(self.result()["admission_timing"])
 
     def test_truncated_completion_prefix_is_incomplete(self):
         self.completions = self.completions[:3]

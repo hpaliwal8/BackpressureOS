@@ -1,0 +1,63 @@
+--- a/scripts/analyze_weight_step.py
++++ b/scripts/analyze_weight_step.py
+@@ -71,6 +71,28 @@
+     count = active_workers(name)
+     total = sum(weights[:count])
+     return [w/total if stage < count else 0 for stage, w in enumerate(weights)]
++
++
++def dispatch_paths(events):
++    # A continued worker remains on CPU across several accounting intervals.
++    opened = {}
++    durations = {0: [], 1: []}
++    slices = {0: Counter(), 1: Counter()}
++    intervals = Counter()
++    for event in events:
++        enqueue = event['custom_enqueue']
++        intervals[enqueue] += 1
++        first = opened.setdefault(event['tid'], event)
++        if not event.get('renewed', 0):
++            enqueue = first['custom_enqueue']
++            durations[enqueue].append(event['stop_ns'] - first['start_ns'])
++            slices[enqueue][first['slice_ns']] += 1
++            del opened[event['tid']]
++    return {label: {'runs':len(durations[k]), 'accounting_intervals':intervals[k],
++                    'actual_run_ms':sum(durations[k])/1e6, 'assigned_slice_ns':dict(slices[k]),
++                    'run_duration_us_p50':percentile([v/1e3 for v in durations[k]], .5),
++                    'run_duration_us_p99':percentile([v/1e3 for v in durations[k]], .99)}
++            for k, label in [(1,'custom_enqueue'), (0,'without_custom_enqueue')]}
+ 
+ 
+ def analyze_trial(out, suite, worker_cpu=1, *, require_cpu_charge=False, bounded_slices=False,
+@@ -198,6 +220,11 @@
+             result.update(exhausted_intervals=len(exhausted), in_place_renewals=renewals)
+             require(exhausted and renewals >= MIN_SOLO_RENEWAL_SHARE * len(exhausted),
+                     'solo_worker_switched_at_expiry', name)
++            if not expiry:
++                changes = sum(a.get('renewed') == 1 and a['epoch'] != b['epoch']
++                              for a,b in zip(selected, selected[1:]))
++                result['publication_changes_on_renewal'] = changes
++                require(changes > 0, 'solo_publication_without_renewal', name)
+         if expiry:
+             expiry_publications = [p for p in pubs if p['phase'] == name]
+             if len(expiry_publications) != 1:
+@@ -294,18 +321,11 @@
+             result.update(interval_ns=[lo,hi],cpu_ns=cpu,shares=shares,expected_shares=target,error_pp=errors,
+                           cpu_utilization=utilization,bracket_service_ns=measured_service,bracket_capacity_ns=capacity)
+         phase_results.append(result)
+-    paths = {}
+-    for value, label in [(1,'custom_enqueue'),(0,'without_custom_enqueue')]:
+-        subset = [e for e in events if e['custom_enqueue']==value]
+-        paths[label] = {'runs':len(subset),'actual_run_ms':sum(e['stop_ns']-e['start_ns'] for e in subset)/1e6,
+-                        'assigned_slice_ns':dict(Counter(e['slice_ns'] for e in subset)),
+-                        'run_duration_us_p50':percentile([(e['stop_ns']-e['start_ns'])/1e3 for e in subset], .5),
+-                        'run_duration_us_p99':percentile([(e['stop_ns']-e['start_ns'])/1e3 for e in subset], .99)}
+     updates = [(p['end_ns']-p['begin_ns'])/1e3 for p in pubs]
+     return {'passed':not violations, 'violations':dict(violations), 'first_violations':mismatches,
+             'publication_count':len(pubs),'kernel_event_count':len(events),'counters':counts,
+             'publication_update_us':{'p50':percentile(updates,.5),'p99':percentile(updates,.99),'max':max(updates)},
+-            'phases':phase_results,'dispatch_paths':paths,'kernel_cpu_charge':cpu_charge,
++            'phases':phase_results,'dispatch_paths':dispatch_paths(events),'kernel_cpu_charge':cpu_charge,
+             'limitations':['VM-only mechanism test with diagnostics enabled.',
+                           'CPU service interpolated between POSIX thread CPU clock samples (~20 ms).',
+                           'Publication expiry is checked when an accounting interval starts.',

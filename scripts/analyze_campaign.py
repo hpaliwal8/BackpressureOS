@@ -17,7 +17,7 @@ import re
 import statistics
 
 from analyze_integration import analyze_run
-from run_campaign import launch_prefix_length, ordered_checkpoint_records
+from run_campaign import calibration_issue, launch_prefix_length, ordered_checkpoint_records
 from workload_manifest import frozen_cohorts, frozen_windows_match
 
 COMPARISONS = (
@@ -259,6 +259,19 @@ def frozen_design_issues(plan_path, plan, plan_sha256):
     role = plan.get('role')
     if role not in ('calibration', 'pilot', 'evaluation'):
         issues.append({'code':'unknown_campaign_role'})
+    if role in ('pilot', 'evaluation'):
+        constants = plan.get('calibration_constants')
+        issue = calibration_issue(constants, plan.get('binary_sha256'),
+            require_full_rotation=plan['configuration'].get('require_full_bottleneck_rotation', False))
+        if issue:
+            issues.append({'code':issue})
+        else:
+            for spec in plan['runs']:
+                for field in ('static','frozen'):
+                    if spec.get(field) != constants[field]:
+                        issues.append({'code':'evaluation_control_differs_from_frozen_calibration',
+                                       'id':spec['id'],'field':field,
+                                       'expected':constants[field],'actual':spec.get(field)})
     if role != 'evaluation':
         return issues
 
@@ -288,18 +301,6 @@ def frozen_design_issues(plan_path, plan, plan_sha256):
                            'expected_runs':len(required),'actual_runs':len(plan['runs']),
                            'missing':missing,'duplicates':duplicates,
                            'unexpected':unexpected,'malformed_run_ids':malformed})
-    constants = plan.get('calibration_constants')
-    if (not isinstance(constants, dict) or constants.get('calibration_verified') is not True
-            or any(not isinstance(constants.get(field),str) or not constants[field]
-                   for field in ('static','frozen'))):
-        issues.append({'code':'frozen_calibration_constants_missing_or_invalid'})
-    else:
-        for spec in plan['runs']:
-            for field in ('static','frozen'):
-                if spec.get(field) != constants[field]:
-                    issues.append({'code':'evaluation_control_differs_from_frozen_calibration',
-                                   'id':spec['id'],'field':field,
-                                   'expected':constants[field],'actual':spec.get(field)})
     return issues
 
 
@@ -410,11 +411,12 @@ def collect_run(spec, directory, plan, checkpoint):
             'passed','full_integration_verified','issues','limitations','health_counts',
             'kernel_consumption_recorded','runtime_worker_policy_recorded',
             'runtime_worker_identity_recorded','terminal_acknowledgment_required_and_completed',
-            'healthy_output_vectors','controller_accounting','observer_accounting','controller_tick_gap_ms',
+            'healthy_output_vectors','adaptive_policy_replay','controller_accounting','observer_accounting','controller_tick_gap_ms',
             'controller_cpu_ns_recorded','backend_update_us','map_update_us','observation_age_ms')}
         record['integration']['observer'] = integration['observer']
         record['integration']['analysis_revision'] = integration.get('analysis_revision')
         record['integration']['nice_lifecycle_skips'] = integration.get('nice_lifecycle_skips',[])
+        record['integration']['kernel_cpu_charge'] = integration.get('kernel_cpu_charge')
         if not receipt.get('passed') or not integration['passed']:
             record['issues'].append({'code':'run_validation_failed','integration_issues':integration['issues']})
         if not all(integration[key] for key in ('runtime_worker_policy_recorded',
@@ -462,7 +464,10 @@ def collect_run(spec, directory, plan, checkpoint):
                 return record
             record['primary'] = primary[PRIMARY]
             record['transition_count'] = primary['transition_count']
+            record['request_overlap'] = completion['request_overlap']
             record['secondary'] = completion['secondary']
+            if 'admission_timing' in completion:
+                record['admission_timing'] = completion['admission_timing']
         record['usable'] = not record['issues']
     except (OSError, ValueError, KeyError, TypeError, csv.Error) as error:
         record['issues'].append({'code':'run_analysis_input_error','detail':str(error)})
@@ -475,7 +480,6 @@ def run_metrics(record):
     observer=integration.get('observer') or {}
     accounting=integration.get('controller_accounting') or {}
     observer_cpu=integration.get('observer_accounting') or {}
-    elapsed=secondary.get('drained_elapsed_ns')
     cpu_ms=accounting.get('cpu_ms')
     values={'primary_area_request_ms':record.get('primary'),
             'mean_latency_ms':secondary.get('mean_latency_ms'),
@@ -485,13 +489,14 @@ def run_metrics(record):
             'controller_cpu_ms':cpu_ms,
             'observer_cpu_ms':observer_cpu.get('cpu_ms'),
             'observer_cpu_percent_of_observed_span':observer_cpu.get('cpu_percent_of_observed_span'),
-            'controller_cpu_percent_of_work_interval':100*cpu_ms*1e6/elapsed if elapsed and cpu_ms is not None else None,
+            'controller_cpu_percent_of_observed_span':accounting.get('cpu_percent_of_observed_span'),
             'backend_update_p99_us':integration.get('backend_update_us',{}).get('p99'),
             'backend_update_mean_us':integration.get('backend_update_us',{}).get('mean'),
             'tick_gap_p99_ms':integration.get('controller_tick_gap_ms',{}).get('p99'),
             'observation_p99_us':observer.get('observation_duration_us',{}).get('p99'),
             'observation_mean_us':observer.get('observation_duration_us',{}).get('mean'),
-            'two_or_more_runnable_fraction':observer.get('sampled_two_or_more_runnable_fraction')}
+            'sampled_two_or_more_runnable_fraction':observer.get('sampled_two_or_more_runnable_fraction'),
+            'two_or_more_unfinished_fraction':(record.get('request_overlap') or {}).get('two_or_more_unfinished_fraction')}
     return ({key:record.get(key) for key in ('id','block','regime','mode','usable')} |
             {key:record.get('controls',{}).get(key) for key in ('static','frozen')} | values)
 

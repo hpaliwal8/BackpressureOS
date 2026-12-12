@@ -1,0 +1,100 @@
+{
+  "passed": true,
+  "mode": "cost",
+  "error": null,
+  "commands": [
+    [
+      "/home/vboxuser/BackpressureOS/crates/bpos-loader/target/release/bpos-loader",
+      "/home/vboxuser/BackpressureOS/bpf/build/scx_bpos.bpf.o",
+      "--events",
+      "/home/vboxuser/BackpressureOS/results/evaluation-fixes-20261211-ogFQkz2k/cost-short/kernel.csv"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+      "--telemetry",
+      "/dev/shm/bpos-lcfnvdif/telemetry",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/evaluation-fixes-20261211-ogFQkz2k/cost-short/weights.csv",
+      "--mode",
+      "cost",
+      "--backend",
+      "bpos",
+      "--control-cpu",
+      "0",
+      "--interval-ms",
+      "20",
+      "--observation-ttl-ms",
+      "250",
+      "--max-seconds",
+      "95",
+      "--static",
+      "600,1000,1400",
+      "--frozen",
+      "1,1,1.25"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+      "--manifest",
+      "/home/vboxuser/BackpressureOS/results/evaluation-fixes-20261211-ogFQkz2k/cost-short/manifest.csv",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/evaluation-fixes-20261211-ogFQkz2k/cost-short/requests.csv",
+      "--telemetry",
+      "/dev/shm/bpos-lcfnvdif/telemetry",
+      "--capacity",
+      "8",
+      "--worker-cpus",
+      "1",
+      "--generator-cpu",
+      "0",
+      "--delay-ms",
+      "1500",
+      "--require-controller",
+      "--sched-ext"
+    ]
+  ],
+  "measurement_revision": 2,
+  "started_utc": "2026-12-11T03:04:25Z",
+  "before": {
+    "state": "disabled",
+    "ops": null
+  },
+  "schedstats_before": "0",
+  "proc_stat_before": "cpu  1464399 35245 138541 15324018 20236 0 94289 0 0 0\ncpu0 56579 31 49476 2709701 3830 0 84615 0 0 0\ncpu1 1282850 33046 26564 1497105 2343 0 1577 0 0 0\ncpu2 28469 111 15460 2744657 3923 0 3340 0 0 0\ncpu3 29595 0 16021 2792722 3956 0 3220 0 0 0\ncpu4 39027 76 15920 2784240 3774 0 947 0 0 0\ncpu5 27878 1979 15097 2795591 2408 0 587 0 0 0\nintr 81604647 0 522970 17569880 0 0 0 98836 0 0 0 62244825 0 0 597809 658 0 0 569669 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 55032764\nbtime 1796929623\nprocesses 85426\nprocs_running 1\nprocs_blocked 0\nsoftirq 37657650 6 28802945 2157 858928 7579 0 7831 5845571 0 2132633\n",
+  "manifest_sha256": "c7845664737fb7702be3ddaa5a092af9677932218ff1774f4910502474f452c9",
+  "configuration": {
+    "manifest": "/home/vboxuser/BackpressureOS/results/startup-policy-recheck-20261210-LIXmESY6/bpf-full/manifest.csv",
+    "output": "/home/vboxuser/BackpressureOS/results/evaluation-fixes-20261211-ogFQkz2k/cost-short",
+    "mode": "cost",
+    "capacity": 8,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "timeout": 90,
+    "static": "600,1000,1400",
+    "frozen": "1,1,1.25",
+    "diagnostics": true,
+    "observer_read_under_lock": false,
+    "profile_bpf": false,
+    "kill_controller_after_ms": 0
+  },
+  "schedstats_during": "0",
+  "observation_end_ns": 28649088187631,
+  "during": {
+    "state": "enabled",
+    "ops": "bpos"
+  },
+  "cleanup_errors": [],
+  "forced_benchmark_kill": false,
+  "benchmark_exit": 0,
+  "forced_controller_kill": false,
+  "controller_exit": 0,
+  "forced_loader_kill": false,
+  "loader_exit": 0,
+  "schedstats_after": "0",
+  "after": {
+    "state": "disabled",
+    "ops": null
+  },
+  "proc_stat_after": "cpu  1464468 35245 138596 15327775 20237 0 94304 0 0 0\ncpu0 56586 31 49487 2710328 3830 0 84628 0 0 0\ncpu1 1282874 33046 26575 1497720 2343 0 1578 0 0 0\ncpu2 28477 111 15467 2745279 3924 0 3340 0 0 0\ncpu3 29610 0 16031 2793346 3956 0 3221 0 0 0\ncpu4 39033 76 15924 2784880 3774 0 947 0 0 0\ncpu5 27886 1979 15109 2796220 2408 0 588 0 0 0\nintr 81621667 0 523136 17574348 0 0 0 99127 0 0 0 62256652 0 0 597858 658 0 0 569888 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 55043662\nbtime 1796929623\nprocesses 85523\nprocs_running 2\nprocs_blocked 0\nsoftirq 37667366 6 28809655 2159 859182 7579 0 7831 5847018 0 2133936\n",
+  "remaining_pins": [],
+  "cleanup_passed": true
+}

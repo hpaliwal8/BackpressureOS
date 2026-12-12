@@ -21,7 +21,8 @@ from pathlib import Path
 import re
 import sys
 
-from workload_manifest import frozen_cohorts, frozen_windows_match
+from analyze_pipeline import verify_metric_input_hashes
+from workload_manifest import frozen_cohorts, frozen_windows_match, scored_bottleneck_changes
 
 BINARY_PATHS = {"target/release/bpos-benchmark", "target/release/bpos-controller",
                 "crates/bpos-loader/target/release/bpos-loader", "bpf/build/scx_bpos.bpf.o"}
@@ -217,11 +218,7 @@ def select(plan_path):
                 f"{name}: archived runner sources differ from frozen plan")
         for path, digest in integration["input_sha256"].items():
             require(inputs.digest(base / path) == digest, f"{name}: changed integration input {path}")
-        expected_analysis_inputs = {"manifest": "manifest.csv", "arrivals": "requests.arrivals.csv",
-                                    "completions": "requests.completions.csv"}
-        require(set(analysis["input_sha256"]) == set(expected_analysis_inputs), f"{name}: incomplete analysis input hashes")
-        for key, filename in expected_analysis_inputs.items():
-            require(inputs.digest(base / filename) == analysis["input_sha256"][key], f"{name}: changed metric input {filename}")
+        verify_metric_input_hashes(base, receipt, analysis["input_sha256"], inputs.digest)
         require(integration["completion"] == analysis, f"{name}: saved and integration completion analyses differ")
         value = checked_primary(analysis, spec, configuration)
         cohorts = frozen_cohorts(inputs.path(spec["manifest"]), configuration, spec["regime"])
@@ -264,6 +261,7 @@ def select(plan_path):
               "selection_rule": SELECTION_RULE, "selection_scores": scores,
               "calibration_plan": str(plan_path), "calibration_plan_sha256": plan_hash,
               "block_count": configuration["blocks"], "regimes": regimes, "planned_run_count": len(specs),
+              "scored_bottleneck_changes_per_run": scored_bottleneck_changes(configuration["phases"]),
               "binary_sha256": expected_binaries, "runner_source_sha256": expected_sources,
               "run_primary_metrics": summaries, "inputs_root": str(inputs.root),
               "inputs_sha256": dict(sorted(inputs.hashes.items())),
@@ -273,6 +271,7 @@ def select(plan_path):
              f"Selected static weights `{result['static']}` and frozen multipliers `{result['frozen']}`.", "",
              f"All {len(specs)} planned calibration runs passed their preserved run and integration checks,",
              f"covering {configuration['blocks']} blocks and {len(regimes)} regimes. The plan hash is `{plan_hash}`.", "",
+             "Each run scored " + ", ".join(result["scored_bottleneck_changes_per_run"]) + " in order.", "",
              SELECTION_RULE, "", "The table reports the arithmetic mean of within-block/regime ratios.",
              "Lower is preferred. Exact integer-derived fractions determine ordering and ties; displayed",
              "decimals are descriptive. Static and frozen families use their own index-zero reference.", "",

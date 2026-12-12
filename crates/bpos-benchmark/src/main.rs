@@ -216,6 +216,15 @@ struct Job {
     spec: Request,
     finished: AtomicU64,
 }
+struct Admission {
+    id: usize,
+    attempted_ns: u64,
+    admitted_ns: Option<u64>,
+}
+enum Producer<'a> {
+    Generator(&'a mut Admission),
+    Worker(usize),
+}
 struct State {
     queues: [VecDeque<Arc<Job>>; 3],
     closed: [bool; 3],
@@ -223,21 +232,41 @@ struct State {
 }
 struct Pipeline {
     state: Mutex<State>,
-    changed: Condvar,
+    data_ready: [Condvar; 3],
+    space_ready: [Condvar; 3],
     cap: usize,
 }
 impl Pipeline {
-    fn push(&self, stage: usize, job: Arc<Job>, from: Option<usize>) -> io::Result<()> {
+    fn new(snapshot: Snapshot, cap: usize) -> Self {
+        Self {
+            state: Mutex::new(State {
+                queues: std::array::from_fn(|_| VecDeque::new()),
+                closed: [false; 3],
+                snapshot,
+            }),
+            data_ready: std::array::from_fn(|_| Condvar::new()),
+            space_ready: std::array::from_fn(|_| Condvar::new()),
+            cap,
+        }
+    }
+
+    fn push(&self, producer: Producer<'_>, job: Arc<Job>) -> io::Result<()> {
         let mut s = self
             .state
             .lock()
             .map_err(|_| io::Error::other("pipeline poisoned"))?;
-        if let Some(i) = from {
-            s.snapshot.worker_state[i] = 3;
-        }
+        let stage = match producer {
+            Producer::Generator(_) => {
+                s.snapshot.offered += 1;
+                0
+            }
+            Producer::Worker(i) => {
+                s.snapshot.worker_state[i] = 3;
+                i + 1
+            }
+        };
         while s.queues[stage].len() == self.cap && !s.closed[stage] {
-            s = self
-                .changed
+            s = self.space_ready[stage]
                 .wait(s)
                 .map_err(|_| io::Error::other("pipeline poisoned"))?;
         }
@@ -246,31 +275,35 @@ impl Pipeline {
         }
         s.queues[stage].push_back(job);
         s.snapshot.queued[stage] = s.queues[stage].len() as u32;
-        if let Some(i) = from {
-            s.snapshot.held[i] = 0;
-            s.snapshot.worker_state[i] = 1;
+        match producer {
+            Producer::Generator(admission) => admission.admitted_ns = Some(mono_ns()),
+            Producer::Worker(i) => {
+                s.snapshot.held[i] = 0;
+                s.snapshot.worker_state[i] = 1;
+            }
         }
-        self.changed.notify_all();
+        self.data_ready[stage].notify_one();
         Ok(())
     }
     fn pop(&self, stage: usize) -> Option<Arc<Job>> {
         let mut s = self.state.lock().unwrap();
         s.snapshot.worker_state[stage] = 1;
         while s.queues[stage].is_empty() && !s.closed[stage] {
-            s = self.changed.wait(s).unwrap();
+            s = self.data_ready[stage].wait(s).unwrap();
         }
         let job = s.queues[stage].pop_front()?;
         s.snapshot.queued[stage] = s.queues[stage].len() as u32;
         s.snapshot.held[stage] = 1;
         s.snapshot.worker_state[stage] = 2;
         s.snapshot.stage_phase[stage] = job.spec.phase;
-        self.changed.notify_all();
+        self.space_ready[stage].notify_one();
         Some(job)
     }
     fn close(&self, stage: usize) {
         let mut s = self.state.lock().unwrap();
         s.closed[stage] = true;
-        self.changed.notify_all();
+        self.data_ready[stage].notify_all();
+        self.space_ready[stage].notify_all();
     }
 }
 struct Registration {
@@ -354,7 +387,7 @@ fn worker(
                 s.snapshot.last_sample_ns[stage] = now;
             }
             if stage < 2 {
-                p.push(stage + 1, job, Some(stage))?;
+                p.push(Producer::Worker(stage), job)?;
             } else {
                 {
                     p.state.lock().unwrap().snapshot.worker_state[stage] = 5;
@@ -514,6 +547,7 @@ fn observe(
     let mut samples = 0u64;
     let mut runtime_policy = [-1; 3];
     let mut actual_cpu = [-1; 3];
+    let mut frame = Vec::with_capacity(1024);
     loop {
         let terminal = stop.load(Ordering::Acquire);
         // Fault injection leaves this timer running but never refreshes observations.
@@ -532,9 +566,10 @@ fn observe(
             ) {
                 let snap = observation.snapshot;
                 samples += 1;
+                frame.clear();
                 for i in 0..3 {
                     writeln!(
-                        log,
+                        frame,
                         "{sample_start},{},{},{},{i},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                         snap.run_id,
                         u32::from(snap.healthy),
@@ -557,6 +592,7 @@ fn observe(
                         observation.lock_hold_ns
                     )?;
                 }
+                log.write_all(&frame)?;
             }
         }
         if terminal {
@@ -586,7 +622,13 @@ impl Drop for OwnedTelemetry {
     }
 }
 
-fn replay(p: &Pipeline, jobs: &[Arc<Job>], arrivals: File, start: u64) -> io::Result<()> {
+fn replay(
+    p: &Pipeline,
+    jobs: &[Arc<Job>],
+    arrivals: File,
+    start: u64,
+    admissions: &mut Vec<Admission>,
+) -> io::Result<()> {
     let mut arrivals = BufWriter::new(arrivals);
     for job in jobs {
         let Request {
@@ -615,10 +657,29 @@ fn replay(p: &Pipeline, jobs: &[Arc<Job>], arrivals: File, start: u64) -> io::Re
         if intended > now {
             thread::sleep(Duration::from_nanos(intended - now));
         }
-        p.state.lock().unwrap().snapshot.offered += 1;
-        p.push(0, job.clone(), None)?;
+        let mut admission = Admission {
+            id: job.spec.id,
+            attempted_ns: mono_ns(),
+            admitted_ns: None,
+        };
+        let result = p.push(Producer::Generator(&mut admission), job.clone());
+        admissions.push(admission);
+        result?;
     }
     Ok(())
+}
+
+fn write_admissions(file: File, admissions: &[Admission]) -> io::Result<()> {
+    let mut out = BufWriter::new(file);
+    for row in admissions {
+        write!(out, "{},{},", row.id, row.attempted_ns)?;
+        if let Some(admitted) = row.admitted_ns {
+            write!(out, "{admitted}")?;
+        }
+        writeln!(out)?;
+    }
+    out.flush()?;
+    out.get_ref().sync_data()
 }
 
 fn run() -> io::Result<()> {
@@ -656,6 +717,11 @@ fn run() -> io::Result<()> {
         c.csv.with_extension("arrivals.csv"),
         "id,phase,intended_ns,iterations_a,iterations_b,iterations_c",
     )?;
+    let admissions_file = output(
+        c.csv.with_extension("admissions.csv"),
+        "id,attempted_ns,admitted_ns",
+    )?;
+    let mut admissions = Vec::with_capacity(jobs.len());
     let completions = output(c.csv.with_extension("completions.csv"), "id,finished_ns")?;
     completions.sync_data()?;
     let obslog=output(c.csv.with_extension("observations.csv"),"time_ns,run_id,healthy,done,stage,queued,held,worker_state,os_state,tid,cpu_ns,runnable_delay_ns,count,compute_cpu_ns,phase,last_sample_ns,observation_duration_ns,runtime_policy,actual_cpu,start_ticks,observer_lock_hold_ns")?;
@@ -683,15 +749,7 @@ fn run() -> io::Result<()> {
         ..Snapshot::default()
     };
     map.publish(&snap);
-    let p = Arc::new(Pipeline {
-        state: Mutex::new(State {
-            queues: std::array::from_fn(|_| VecDeque::new()),
-            closed: [false; 3],
-            snapshot: snap,
-        }),
-        changed: Condvar::new(),
-        cap: c.capacity,
-    });
+    let p = Arc::new(Pipeline::new(snap, c.capacity));
     let (ready, started) = mpsc::channel();
     let mut workers = Vec::new();
     let mut completion_file = Some(completions);
@@ -718,7 +776,10 @@ fn run() -> io::Result<()> {
             .ok_or_else(|| invalid("arrival schedule overflows the monotonic clock"))
     });
     let (start, mut failed) = match start {
-        Ok(start) => (Some(start), replay(&p, &jobs, arrivals, start).err()),
+        Ok(start) => (
+            Some(start),
+            replay(&p, &jobs, arrivals, start, &mut admissions).err(),
+        ),
         Err(e) => (None, Some(e)),
     };
     p.close(0);
@@ -752,12 +813,12 @@ fn run() -> io::Result<()> {
         ));
     }
     stop.store(true, Ordering::Release);
-    if let Err(e) = observer
-        .join()
-        .map_err(|_| io::Error::other("observer panicked"))?
-    {
-        failed = Some(e);
+    match observer.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => failed = Some(e),
+        Err(_) => failed = Some(io::Error::other("observer panicked")),
     }
+    let admissions_result = write_admissions(admissions_file, &admissions);
     if let Some(start) = start {
         for job in &jobs {
             let Request {
@@ -780,6 +841,7 @@ fn run() -> io::Result<()> {
         }
     }
     final_csv.sync_data()?;
+    admissions_result?;
     eprintln!(
         "completed={}/{} run_id={} start_ns={}",
         p.state.lock().unwrap().snapshot.completed,
@@ -801,6 +863,64 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_admission_records_queue_entry_only_if_space_opens() {
+        for close in [false, true] {
+            let p = Arc::new(Pipeline::new(Snapshot::default(), 1));
+            let admit = |p: &Pipeline, id| {
+                let job = Arc::new(Job {
+                    spec: Request {
+                        id,
+                        phase: 0,
+                        offset: 0,
+                        iterations: [1; 3],
+                    },
+                    finished: AtomicU64::new(0),
+                });
+                let mut row = Admission {
+                    id,
+                    attempted_ns: mono_ns(),
+                    admitted_ns: None,
+                };
+                let result = p.push(Producer::Generator(&mut row), job);
+                (row, result)
+            };
+            let (first, result) = admit(&p, 0);
+            result.unwrap();
+            assert!(first.admitted_ns.unwrap() >= first.attempted_ns);
+
+            let (send, recv) = mpsc::channel();
+            let producer = p.clone();
+            let thread = thread::spawn(move || send.send(admit(&producer, 1)).unwrap());
+            let timeout = Duration::from_secs(5);
+            let deadline = Instant::now() + timeout;
+            while p.state.lock().unwrap().snapshot.offered != 2 {
+                assert!(
+                    Instant::now() < deadline,
+                    "generator did not reach full queue"
+                );
+                thread::yield_now();
+            }
+            let released = mono_ns();
+            if close {
+                p.close(0);
+            } else {
+                assert_eq!(p.pop(0).unwrap().spec.id, 0);
+            }
+            let (second, result) = recv.recv_timeout(timeout).unwrap();
+            assert!(second.attempted_ns <= released);
+            if close {
+                assert!(result.is_err());
+                assert!(second.admitted_ns.is_none());
+            } else {
+                result.unwrap();
+                assert!(second.admitted_ns.unwrap() >= released);
+                assert_eq!(p.pop(0).unwrap().spec.id, 1);
+            }
+            thread.join().unwrap();
+        }
+    }
 
     #[test]
     fn a_read_in_flight_cannot_overwrite_finished_or_replaced_workers() {

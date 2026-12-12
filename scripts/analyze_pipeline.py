@@ -21,6 +21,23 @@ from workload_manifest import DEFAULT_WINDOW_NS, ITERATIONS, SCHEMA, load_manife
 
 ARRIVAL_FIELDS = ["id", "phase", "intended_ns", *ITERATIONS]
 COMPLETION_FIELDS = ["id", "finished_ns"]
+ADMISSION_FIELDS = ["id", "attempted_ns", "admitted_ns"]
+FINAL_FIELDS = ["id", "phase", "intended_ns", "finished_ns", "latency_ms", *ITERATIONS]
+
+
+def verify_metric_input_hashes(directory, receipt, hashes, digest):
+    """Check the archived files named by this version of the metric analysis."""
+    names = {"manifest": "manifest.csv", "arrivals": "requests.arrivals.csv",
+             "completions": "requests.completions.csv"}
+    if receipt.get("measurement_revision", 1) >= 2 or "admissions" in hashes:
+        names["admissions"] = "requests.admissions.csv"
+    if receipt.get("measurement_revision", 1) >= 3:
+        names.update(requests="requests.csv", observations="requests.observations.csv")
+    if set(hashes) != names.keys():
+        raise ValueError(f"{directory}: incorrect set of metric input hashes")
+    for key, name in names.items():
+        if digest(directory / name) != hashes[key]:
+            raise ValueError(f"{directory}: changed metric input {name}")
 
 
 def clipped_area_ns(lifetimes, start_ns, end_ns):
@@ -30,8 +47,8 @@ def clipped_area_ns(lifetimes, start_ns, end_ns):
     return sum(max(0, min(end, end_ns) - max(start, start_ns)) for start, end in lifetimes)
 
 
-def sweep_area_ns(lifetimes, start_ns, end_ns):
-    """Independent event integration used to check direct clipping exactly."""
+def sweep_occupancy_ns(lifetimes, start_ns, end_ns):
+    """Return request-ns of backlog and ns with at least two unfinished requests."""
     if end_ns < start_ns:
         raise ValueError("window ends before it starts")
     active = sum(start <= start_ns < end for start, end in lifetimes)
@@ -41,13 +58,22 @@ def sweep_area_ns(lifetimes, start_ns, end_ns):
             events[start] += 1
         if start_ns < end < end_ns:
             events[end] -= 1
-    area = 0
+    events[end_ns] += 0
+    area = multiple = 0
     previous = start_ns
     for timestamp, change in sorted(events.items()):
-        area += active * (timestamp - previous)
+        elapsed = timestamp - previous
+        area += active * elapsed
+        if active >= 2:
+            multiple += elapsed
         active += change
         previous = timestamp
-    return area + active * (end_ns - previous)
+    return area, multiple
+
+
+def sweep_area_ns(lifetimes, start_ns, end_ns):
+    """Independent event integration used to check direct clipping exactly."""
+    return sweep_occupancy_ns(lifetimes, start_ns, end_ns)[0]
 
 
 def percentile(values, fraction):
@@ -58,11 +84,107 @@ def percentile(values, fraction):
     return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
 
 
+def admission_timing(rows, arrivals, completions, endpoint):
+    """One serial producer attempts and admits a prefix, in manifest order."""
+    lateness = []
+    available_to_attempt = []
+    waiting = []
+    admitted_count = 0
+    previous = 0
+    for expected_id, row in enumerate(rows):
+        request, attempt, admitted = (row[key] for key in ADMISSION_FIELDS)
+        if request != expected_id or request not in arrivals:
+            raise ValueError(f"unexpected admission ID {request}, expected {expected_id}")
+        intended = arrivals[request]["intended_ns"]
+        if attempt < max(previous, intended) or endpoint is not None and attempt > endpoint:
+            raise ValueError(f"invalid attempt time for request {request}")
+        lateness.append(attempt - intended)
+        available_to_attempt.append(attempt - max(previous, intended))
+        if admitted is None:
+            if request != len(rows)-1:
+                raise ValueError(f"new attempt after failed admission of {request}")
+            break
+        if admitted < attempt or endpoint is not None and admitted > endpoint:
+            raise ValueError(f"invalid admission time for request {request}")
+        if request in completions and completions[request]["finished_ns"] < admitted:
+            raise ValueError(f"completion precedes admission for request {request}")
+        waiting.append(admitted - attempt)
+        admitted_count += 1
+        previous = admitted
+    if any(request >= admitted_count for request in completions):
+        raise ValueError("completed request lacks successful admission")
+
+    def delay_summary(delays):
+        return ({"p50": percentile(delays, .5), "p95": percentile(delays, .95), "max": max(delays)}
+                if delays else None)
+
+    return {"attempted_requests": len(rows), "admitted_requests": admitted_count,
+            "intended_to_attempt_ns": delay_summary(lateness),
+            "producer_available_to_attempt_ns": delay_summary(available_to_attempt),
+            "attempt_to_admission_ns": delay_summary(waiting)}
+
+
+class MissingTerminalObservation(ValueError):
+    """A drained benchmark has no complete terminal observation."""
+
+
+def check_completion_evidence(final_path, observations_path, arrivals, completions):
+    """The serial stage C records the finish of FIFO request count - 1."""
+    previous = 0
+    count = 0
+    with final_path.open(newline="") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        if reader.fieldnames != FINAL_FIELDS:
+            raise ValueError("unexpected final request table header")
+        for index, row in enumerate(reader):
+            if (None in row or None in row.values() or index not in arrivals or
+                    any(row[k] != str(v) for k, v in arrivals[index].items())):
+                raise ValueError(f"final request identity or work differs at row {index}")
+            finish = completions[index]["finished_ns"]
+            if row["finished_ns"] != str(finish) or finish < previous:
+                raise ValueError(f"final completion or FIFO order differs at request {index}")
+            if float(row["latency_ms"]) != (finish - arrivals[index]["intended_ns"]) / 1e6:
+                raise ValueError(f"final latency differs at request {index}")
+            previous = finish
+            count += 1
+    if count != len(arrivals):
+        raise ValueError("final table does not cover all requests")
+    terminal_stages = set()
+    terminal_time = None
+    with observations_path.open(newline="") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        for row in reader:
+            stage, completed, last, done = (int(row[k]) for k in ("stage", "count", "last_sample_ns", "done"))
+            if stage not in (0, 1, 2) or done not in (0, 1):
+                raise ValueError("invalid stage or done flag in observations")
+            if stage == 2:
+                if not 0 <= completed <= count:
+                    raise ValueError(f"stage C count {completed} outside the manifest")
+                expected_last = completions[completed - 1]["finished_ns"] if completed else 0
+                if last != expected_last:
+                    raise ValueError(f"stage C counter {completed} disagrees with completion journal")
+            if done:
+                timestamp = int(row["time_ns"])
+                if timestamp != terminal_time:
+                    if terminal_time is not None and terminal_stages != {0, 1, 2}:
+                        raise ValueError("incomplete terminal observation frame")
+                    terminal_time = timestamp
+                    terminal_stages.clear()
+                if completed != count or stage in terminal_stages:
+                    raise ValueError(f"terminal stage {stage} count disagrees with drain")
+                terminal_stages.add(stage)
+            elif terminal_time is not None:
+                raise ValueError("observation after terminal state")
+    if terminal_stages != {0, 1, 2}:
+        raise MissingTerminalObservation("missing terminal observation for a drained stage")
+
+
 def analyze(manifest_path, arrivals_path, completions_path, window_ns=DEFAULT_WINDOW_NS,
-            observation_end_ns=None, expected_manifest_sha256=None):
+            observation_end_ns=None, expected_manifest_sha256=None, require_admissions=False,
+            admissions_path=None, require_completion_evidence=False):
     result = {"schema": "bpos-pipeline-analysis-v1", "status": "invalid",
               "valid_trace": False, "drained": False, "issues": [],
-              "primary": None, "secondary": None, "coverage": {},
+              "primary": None, "secondary": None, "request_overlap": None, "coverage": {},
               "window_ns": window_ns}
 
     def issue(code, detail):
@@ -118,6 +240,23 @@ def analyze(manifest_path, arrivals_path, completions_path, window_ns=DEFAULT_WI
         issue("arrival_order_or_coverage", "arrivals must retain the complete ordered manifest")
     by_arrival = {row["id"]: row for row in arrivals}
     by_completion = {row["id"]: row for row in completions}
+    # The benchmark derives sibling journal names from the chosen trace stem.
+    arrival_path = paths["arrivals"]
+    admission_name = (arrival_path.name[:-len("arrivals.csv")] + "admissions.csv"
+                      if arrival_path.name.endswith("arrivals.csv")
+                      else arrival_path.stem + ".admissions.csv")
+    admission_path = Path(admissions_path) if admissions_path else arrival_path.with_name(admission_name)
+    if admissions_path is not None or admission_path.exists() or require_admissions:
+        try:
+            records = read_integer_csv(admission_path, ADMISSION_FIELDS, nullable={"admitted_ns"})
+            result["input_sha256"]["admissions"] = hashlib.sha256(admission_path.read_bytes()).hexdigest()
+            if missing_completions and not records:
+                # A killed producer can leave only the header before its post-run export.
+                result["admission_timing"] = None
+            else:
+                result["admission_timing"] = admission_timing(records, by_arrival, by_completion, observation_end_ns)
+        except (OSError, ValueError, csv.Error) as exc:
+            issue("invalid_admission_journal", str(exc))
     start_ns = None
     for row in arrivals:
         if row["id"] not in expected_ids:
@@ -139,6 +278,19 @@ def analyze(manifest_path, arrivals_path, completions_path, window_ns=DEFAULT_WI
             issue("invalid_completion_timestamp", row["id"])
         if observation_end_ns is not None and row["finished_ns"] > observation_end_ns:
             issue("completion_after_observation_endpoint", row["id"])
+    benchmark_journal = arrival_path.name.endswith(".arrivals.csv")
+    if not result["issues"] and not missing_completions and (benchmark_journal or require_completion_evidence):
+        stem = arrival_path.name.removesuffix(".arrivals.csv") if benchmark_journal else "requests"
+        final_path = arrival_path.with_name(stem + ".csv")
+        observations_path = arrival_path.with_name(stem + ".observations.csv")
+        try:
+            check_completion_evidence(final_path, observations_path, by_arrival, by_completion)
+            for key, path in (("requests", final_path), ("observations", observations_path)):
+                result["input_sha256"][key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except MissingTerminalObservation as exc:
+            issue("missing_terminal_completion_observation", str(exc))
+        except (OSError, KeyError, TypeError, ValueError, csv.Error) as exc:
+            issue("invalid_completion_evidence", str(exc))
     if result["issues"]:
         return result
     result["valid_trace"] = True
@@ -159,7 +311,7 @@ def analyze(manifest_path, arrivals_path, completions_path, window_ns=DEFAULT_WI
     first = min(start for start, _ in lifetimes)
     last = max(end for _, end in lifetimes)
     sum_latency_ns = sum(end - start for start, end in lifetimes)
-    full_area_ns = sweep_area_ns(lifetimes, first, last)
+    full_area_ns, multiple_ns = sweep_occupancy_ns(lifetimes, first, last)
     if full_area_ns != sum_latency_ns:
         issue("full_drain_identity_failed", {"swept_area_ns": full_area_ns, "sum_latency_ns": sum_latency_ns})
     transitions = []
@@ -185,6 +337,8 @@ def analyze(manifest_path, arrivals_path, completions_path, window_ns=DEFAULT_WI
                              "mean_transition_area_request_ms": total / len(transitions) / 1_000_000,
                              "transitions": transitions}
     durations = [end - start for start, end in lifetimes]
+    result["request_overlap"] = {"interval_ns": [first, last], "two_or_more_unfinished_ns": multiple_ns,
+                                 "two_or_more_unfinished_fraction": multiple_ns / (last-first) if last > first else None}
     result["secondary"] = {"completed_requests": len(lifetimes),
                            "mean_latency_ms": sum_latency_ns / len(lifetimes) / 1_000_000,
                            "p95_latency_ms": percentile(durations, .95) / 1_000_000,
@@ -202,13 +356,17 @@ def main():
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--arrivals", type=Path, required=True)
     parser.add_argument("--completions", type=Path, required=True)
+    parser.add_argument("--admissions", type=Path, help="admission journal, defaults to the benchmark sibling if present")
+    parser.add_argument("--require-completion-evidence", action="store_true",
+                        help="also require requests.csv and requests.observations.csv for generic journal names")
     parser.add_argument("--window-ns", type=int, default=DEFAULT_WINDOW_NS)
     parser.add_argument("--observation-end-ns", type=int)
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     result = analyze(args.manifest, args.arrivals, args.completions, args.window_ns,
-                     args.observation_end_ns, args.manifest_sha256)
+                     args.observation_end_ns, args.manifest_sha256, admissions_path=args.admissions,
+                     require_completion_evidence=args.require_completion_evidence)
     text = json.dumps(result, indent=2) + "\n"
     if args.output:
         with args.output.open("x") as stream:

@@ -6,14 +6,25 @@ from collections import Counter
 import csv
 import json
 from pathlib import Path
-import re
+from statistics import median
+
+from analyze_integration import check_cpu_charges, kernel_trace_counts
 
 TTL = 250_000_000
 SAMPLE_INTERVAL_MS = 20
 MAX_ENDPOINT_BRACKET_NS = 2 * SAMPLE_INTERVAL_MS * 1_000_000
 CPU_BIN_NS = 250_000_000
 TEXT = {'phase', 'state', 'kind'}
-REPETITIONS = {'publication': 1, 'steps': 3}
+REPETITIONS = {'publication': 1, 'steps': 3, 'competition': 3, 'solo': 1}
+MIN_SOLO_RENEWAL_SHARE = .95
+COMPETITION_WEIGHTS = {
+    'pair_favor_a': (2000, 500, 500), 'pair_favor_b': (500, 2000, 500),
+    'three_favor_a': (2100, 450, 450), 'three_favor_b': (450, 2100, 450),
+}
+SOLO_WEIGHTS = {
+    'solo_favor_a': (2000, 500, 500), 'solo_favor_b': (500, 2000, 500),
+    'solo_expiry': (2000, 500, 500), 'pair_favor_b': (500, 2000, 500),
+}
 STEP_WEIGHTS = {
     'equal_before': (1000, 1000, 1000),
     'favor_a': (1500, 750, 750),
@@ -53,7 +64,51 @@ def vector(row):
     return [row[k] for k in ('w_a','w_b','w_c')]
 
 
-def analyze_trial(out, suite, worker_cpu=1):
+def active_workers(name):
+    return 1 if name.startswith('solo_') else 2 if name.startswith('pair_') else 3
+
+
+def target_shares(name, weights):
+    count = active_workers(name)
+    total = sum(weights[:count])
+    return [w/total if stage < count else 0 for stage, w in enumerate(weights)]
+
+
+def dispatch_paths(events):
+    # A continued worker remains on CPU across several accounting intervals.
+    opened = {}
+    durations = {0: [], 1: []}
+    slices = {0: Counter(), 1: Counter()}
+    intervals = Counter()
+    for event in events:
+        enqueue = event['custom_enqueue']
+        intervals[enqueue] += 1
+        first = opened.setdefault(event['tid'], event)
+        if not event.get('renewed', 0):
+            enqueue = first['custom_enqueue']
+            durations[enqueue].append(event['stop_ns'] - first['start_ns'])
+            slices[enqueue][first['slice_ns']] += 1
+            del opened[event['tid']]
+    return {label: {'runs':len(durations[k]), 'accounting_intervals':intervals[k],
+                    'actual_run_ms':sum(durations[k])/1e6, 'assigned_slice_ns':dict(slices[k]),
+                    'run_duration_us_p50':percentile([v/1e3 for v in durations[k]], .5),
+                    'run_duration_us_p99':percentile([v/1e3 for v in durations[k]], .99)}
+            for k, label in [(1,'custom_enqueue'), (0,'without_custom_enqueue')]}
+
+
+def exhausted_switch_service(events, begin_ns):
+    """CPU used in one fully observed, exhausted 1 ms grant ending in a physical switch."""
+    grant = 1_000_000
+    values = [e['exec_stop_ns'] - e['exec_start_ns'] for e in events
+              if e['read_begin_ns'] >= begin_ns and e['runnable'] == 1 and e['renewed'] == 0
+              and e['slice_ns'] == grant and e['remaining_slice_ns'] == 0]
+    return {'grant_ns': grant, 'intervals': len(values), 'median_cpu_ns': median(values) if values else None,
+            'p99_cpu_ns': percentile(values, .99), 'max_cpu_ns': max(values, default=None),
+            'at_least_1_5_ms': sum(v >= 1_500_000 for v in values)}
+
+
+def analyze_trial(out, suite, worker_cpu=1, *, require_cpu_charge=False, bounded_slices=False,
+                  require_renewals=False, require_resume=False):
     pubs = read_csv(out/'publications.csv')
     events = read_csv(out/'kernel.csv')
     samples = read_csv(out/'cpu_samples.csv')
@@ -120,11 +175,15 @@ def analyze_trial(out, suite, worker_cpu=1):
         if stage < 3:
             require(stage == worker_ids.get(e['tid']), 'wrong_stage', e)
     log = (out/'loader.log').read_text()
-    counters = re.findall(r'enqueue_callbacks=(\d+) running_callbacks=(\d+) dispatch_callbacks=(\d+) moved=(\d+) stopping_callbacks=(\d+) event_drops=(\d+) storage_failures=(\d+) bypass_running=(\d+)', log)
-    require(bool(counters), 'missing_final_counters')
-    counts = dict(zip(['enqueue','running','dispatch','moved','stopping','event_drops','storage_failures','bypass_running'], map(int,counters[-1]))) if counters else {}
+    cpu_charge, charge_issues = check_cpu_charges(events, required=require_cpu_charge, bounded_slices=bounded_slices,
+                                                  require_resume=require_resume, observations=samples,
+                                                  tid_to_stage=worker_ids)
+    for issue in charge_issues:
+        require(False, issue['code'], issue)
+    counts, complete = kernel_trace_counts(log, events, require_renewals or suite == 'solo')
+    require(bool(counts), 'missing_final_counters')
     require(counts.get('event_drops') == 0 and counts.get('storage_failures') == 0, 'lost_kernel_evidence', counts)
-    require(counts.get('stopping') == len(events), 'stopping_trace_count', {'counters':counts,'events':len(events)})
+    require(complete, 'stopping_trace_count', {'counters':counts,'events':len(events)})
     require(counts.get('moved',0) > 0 and counts.get('enqueue',0) > 0, 'no_custom_dispatch')
     states = [json.loads(s) for s in (out/'state.jsonl').read_text().splitlines()]
     require(bool(states) and all(s['state']=='enabled' and s['ops']=='bpos' for s in states), 'attachment')
@@ -132,7 +191,8 @@ def analyze_trial(out, suite, worker_cpu=1):
     expected_reasons = {'unpublished':3, 'alternating_stress':0, 'invalid_low':7, 'invalid_high':7,
                         'invalid_sum':7, 'zero_timestamp':4, 'future_timestamp':5, 'stale_timestamp':6,
                         'missing_registration':1, 'invalid_stage':2, 'valid_bounds':0}
-    expected_names = list(expected_reasons) + ['expiry'] if suite == 'publication' else list(STEP_WEIGHTS)
+    policy_weights = {'competition':COMPETITION_WEIGHTS, 'solo':SOLO_WEIGHTS}.get(suite, STEP_WEIGHTS)
+    expected_names = list(expected_reasons) + ['expiry'] if suite == 'publication' else list(policy_weights)
     require([phase['phase'] for phase in phases] == expected_names, 'incomplete_phase_sequence')
     previous_end = 0
     for phase in phases:
@@ -145,11 +205,12 @@ def analyze_trial(out, suite, worker_cpu=1):
             continue
         if name not in expected_names:
             continue
-        expected_weights = STEP_WEIGHTS[name] if suite == 'steps' else None
+        expected_weights = policy_weights[name] if suite != 'publication' else None
         if expected_weights is not None and tuple(vector(phase)) != expected_weights:
             require(False, 'wrong_phase_weights', {'phase':name, 'expected':expected_weights})
             continue
-        step = suite == 'steps' and name != 'expiry'
+        expiry = name in ('expiry', 'solo_expiry')
+        step = suite != 'publication' and not expiry
         lo = start + (1_000_000_000 if step else 100_000_000)
         measurement_end = start + 5_000_000_000
         hi = min(end, measurement_end)
@@ -157,11 +218,29 @@ def analyze_trial(out, suite, worker_cpu=1):
         selected_samples = [s for s in samples if lo <= s['begin_ns'] <= hi]
         require(len(selected) > 0 and len(selected_samples) > 0, 'empty_phase', name)
         require(all(s['phase'] == name for s in selected_samples), 'wrong_sample_phase', name)
-        require(all(s['state']=='R' and s['processor']==worker_cpu and s['policy']==7 for s in selected_samples), 'not_runnable_or_enrolled', name)
+        active = set(range(active_workers(name)))
+        require(all(s['state']==('R' if s['stage'] in active else 'S')
+                    and s['processor']==worker_cpu and s['policy']==7 for s in selected_samples),
+                'not_runnable_or_enrolled', name)
+        if step or suite == 'solo':
+            require({e['stage'] for e in selected} == active, 'wrong_runnable_stages', name)
         require(all(e['runnable']==1 for e in selected), 'blocked_worker', name)
         result = {'phase':name, 'actual_duration_s':(end-start)/1e9,
                   'kernel_reads':len(selected), 'reasons':dict(Counter(e['reason'] for e in selected))}
-        if name == 'expiry':
+        if step and len(active) >= 2 and cpu_charge['events_checked'] == len(events) and 'renewed' in events[0]:
+            result['exhausted_switch_service'] = exhausted_switch_service(selected, lo)
+        if active == {0}:
+            exhausted = [e for e in selected if e['remaining_slice_ns'] == 0]
+            renewals = sum(e.get('renewed', 0) == 1 for e in exhausted)
+            result.update(exhausted_intervals=len(exhausted), in_place_renewals=renewals)
+            require(exhausted and renewals >= MIN_SOLO_RENEWAL_SHARE * len(exhausted),
+                    'solo_worker_switched_at_expiry', name)
+            if not expiry:
+                changes = sum(a.get('renewed') == 1 and a['epoch'] != b['epoch']
+                              for a,b in zip(selected, selected[1:]))
+                result['publication_changes_on_renewal'] = changes
+                require(changes > 0, 'solo_publication_without_renewal', name)
+        if expiry:
             expiry_publications = [p for p in pubs if p['phase'] == name]
             if len(expiry_publications) != 1:
                 require(False, 'expiry_publication_count', len(expiry_publications))
@@ -181,7 +260,11 @@ def analyze_trial(out, suite, worker_cpu=1):
             first = min((e['read_ns'] for e in after), default=None)
             result['first_stale_read_age_ms'] = (first-last_pub['updated_mono_ns'])/1e6 if first else None
             result['stale_reads_by_stage'] = dict(Counter(e['stage'] for e in after))
-            require(set(e['stage'] for e in after)=={0,1,2}, 'expiry_missing_stage')
+            require(set(e['stage'] for e in after)==active, 'expiry_missing_stage')
+            if suite == 'solo':
+                require(any(a.get('renewed') == 1 and a['epoch'] == b['epoch'] == expiry_epoch
+                            and a['reason'] == 0 and b['reason'] == 6
+                            for a, b in zip(selected, selected[1:])), 'solo_expiry_without_renewal')
         elif suite == 'publication':
             require(all(e['reason']==expected_reasons[name] for e in selected), 'phase_fallback_reason', name)
             if name == 'alternating_stress':
@@ -239,7 +322,7 @@ def analyze_trial(out, suite, worker_cpu=1):
                 phase_results.append(result)
                 continue
             shares = [v/sum(cpu) for v in cpu]
-            target = [v/3000 for v in expected_weights]
+            target = target_shares(name, list(expected_weights))
             errors = [100*(v-t) for v,t in zip(shares,target)]
             utilization = sum(cpu)/(hi-lo)
             require(all(abs(e) <= 5 for e in errors), 'share_tolerance', {'phase':name,'error_pp':errors})
@@ -253,21 +336,14 @@ def analyze_trial(out, suite, worker_cpu=1):
             result.update(interval_ns=[lo,hi],cpu_ns=cpu,shares=shares,expected_shares=target,error_pp=errors,
                           cpu_utilization=utilization,bracket_service_ns=measured_service,bracket_capacity_ns=capacity)
         phase_results.append(result)
-    paths = {}
-    for value, label in [(1,'custom_enqueue'),(0,'without_custom_enqueue')]:
-        subset = [e for e in events if e['custom_enqueue']==value]
-        paths[label] = {'runs':len(subset),'actual_run_ms':sum(e['stop_ns']-e['start_ns'] for e in subset)/1e6,
-                        'assigned_slice_ns':dict(Counter(e['slice_ns'] for e in subset)),
-                        'run_duration_us_p50':percentile([(e['stop_ns']-e['start_ns'])/1e3 for e in subset], .5),
-                        'run_duration_us_p99':percentile([(e['stop_ns']-e['start_ns'])/1e3 for e in subset], .99)}
     updates = [(p['end_ns']-p['begin_ns'])/1e3 for p in pubs]
     return {'passed':not violations, 'violations':dict(violations), 'first_violations':mismatches,
             'publication_count':len(pubs),'kernel_event_count':len(events),'counters':counts,
             'publication_update_us':{'p50':percentile(updates,.5),'p99':percentile(updates,.99),'max':max(updates)},
-            'phases':phase_results,'dispatch_paths':paths,
+            'phases':phase_results,'dispatch_paths':dispatch_paths(events),'kernel_cpu_charge':cpu_charge,
             'limitations':['VM-only mechanism test with diagnostics enabled.',
                           'CPU service interpolated between POSIX thread CPU clock samples (~20 ms).',
-                          'Publication expiry evaluated on running callbacks; no timer-driven weight replacement.',
+                          'Publication expiry is checked when an accounting interval starts.',
                           'No pipeline performance or observation-freshness result.']}
 
 
@@ -292,18 +368,21 @@ def plot_run(trials, output):
             ax.plot(centers,shares[stage],color=colors[stage],label='ABC'[stage],linewidth=1.3)
         for phase in phases:
             x0,x1 = (phase['start_ns']-start)/1e9,(phase['end_ns']-start)/1e9
-            exclusion = .1 if phase['phase']=='expiry' else 1
+            expiry = phase['phase'] in ('expiry', 'solo_expiry')
+            exclusion = .1 if expiry else 1
             ax.axvspan(x0,min(x0+exclusion,x1),color='gray',alpha=.10)
             ax.axvline(x0,color='gray',linewidth=.6)
             ax.text((x0+x1)/2,64,phase['phase'].replace('_',' '),ha='center',fontsize=8)
-            if phase['phase']!='expiry':
-                for stage,w in enumerate(vector(phase)):
-                    ax.hlines(w/30,x0,x1,colors=colors[stage],linestyles='dashed',linewidth=.8)
+            if not expiry:
+                for stage,share in enumerate(target_shares(phase['phase'], vector(phase))):
+                    ax.hlines(100*share,x0,x1,colors=colors[stage],linestyles='dashed',linewidth=.8)
             else:
-                for stage,w in enumerate(vector(phase)):
-                    ax.hlines(w/30,x0,x0+.25,colors=colors[stage],linestyles='dashed',linewidth=.8)
-                    ax.hlines(100/3,x0+.25,x1,colors=colors[stage],linestyles='dashed',linewidth=.8)
-        ax.set(xlabel='Elapsed guest monotonic time (s)',ylabel='Share of worker CPU service (%)',ylim=(0,70),title=trial.name)
+                live = target_shares(phase['phase'], vector(phase))
+                stale = target_shares(phase['phase'], [1000]*3)
+                for stage in range(3):
+                    ax.hlines(100*live[stage],x0,x0+.25,colors=colors[stage],linestyles='dashed',linewidth=.8)
+                    ax.hlines(100*stale[stage],x0+.25,x1,colors=colors[stage],linestyles='dashed',linewidth=.8)
+        ax.set(xlabel='Elapsed guest monotonic time (s)',ylabel='Share of worker CPU service (%)',ylim=(0,100),title=trial.name)
         ax.grid(alpha=.15)
         ax.legend(loc='lower right',ncol=3)
     fig.suptitle('BackpressureOS weight steps: 250 ms CPU-time bins; dashed = target; gray = settling exclusion')
@@ -325,7 +404,12 @@ def main():
     trials = sorted(args.run.glob('trial-*'))
     if [trial.name for trial in trials] != expected or any(not trial.is_dir() for trial in trials):
         p.error(f'{suite} requires these trial directories: {", ".join(expected)}')
-    result = {trial.name: analyze_trial(trial, suite, protocol['worker_cpu']) for trial in trials}
+    result = {trial.name: analyze_trial(trial, suite, protocol['worker_cpu'],
+                                        require_cpu_charge=protocol.get('require_cpu_charge', False),
+                                        bounded_slices=protocol.get('bounded_slices', False),
+                                        require_renewals=protocol.get('require_renewals', False),
+                                        require_resume=protocol.get('require_resume_accounting', False))
+              for trial in trials}
     print(json.dumps(result,indent=2))
     if args.plot:
         plot_run(trials, args.plot)

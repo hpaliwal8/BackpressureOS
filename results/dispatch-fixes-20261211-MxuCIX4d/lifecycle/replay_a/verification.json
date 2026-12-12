@@ -1,0 +1,126 @@
+{
+  "passed": true,
+  "error": null,
+  "checks": {
+    "completed_planned_actions": true,
+    "controller_produced_rows": true,
+    "controller_unhealthy_is_equal": true,
+    "controller_backend_ok": true,
+    "learned_unequal_before_fault": true,
+    "benchmark_trace_expected_status": true,
+    "benchmark_snapshot_coherence": true,
+    "benchmark_counters_monotonic": true,
+    "terminal_equal_observed": true
+  },
+  "actions": [
+    {
+      "kind": "spawn",
+      "mono_ns": 32880999212447,
+      "label": "controller",
+      "pid": 29
+    },
+    {
+      "kind": "spawn",
+      "mono_ns": 32880999521656,
+      "label": "benchmark",
+      "pid": 30
+    },
+    {
+      "kind": "telemetry_created",
+      "mono_ns": 32881009740885,
+      "inode": [
+        94,
+        16
+      ]
+    },
+    {
+      "kind": "learned_unequal",
+      "mono_ns": 32881547339790,
+      "row_time_ns": 32881539125815,
+      "weights": [
+        953,
+        1008,
+        1039
+      ]
+    }
+  ],
+  "telemetry": "/dev/shm/bpos-m3-3-3b9a4009590e472db9dc995d720df927",
+  "capacity": 8,
+  "commands": [
+    {
+      "label": "controller",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+        "--telemetry",
+        "/dev/shm/bpos-m3-3-3b9a4009590e472db9dc995d720df927",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/lifecycle/replay_a/controller.csv",
+        "--backend",
+        "dry",
+        "--mode",
+        "full",
+        "--control-cpu",
+        "0",
+        "--interval-ms",
+        "20",
+        "--observation-ttl-ms",
+        "250",
+        "--max-seconds",
+        "50"
+      ],
+      "pid": 29
+    },
+    {
+      "label": "benchmark",
+      "argv": [
+        "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+        "--manifest",
+        "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/lifecycle/manifests/paired.csv",
+        "--csv",
+        "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/lifecycle/replay_a/benchmark.csv",
+        "--telemetry",
+        "/dev/shm/bpos-m3-3-3b9a4009590e472db9dc995d720df927",
+        "--worker-cpus",
+        "1",
+        "--generator-cpu",
+        "0",
+        "--capacity",
+        "8",
+        "--delay-ms",
+        "500",
+        "--require-controller"
+      ],
+      "pid": 30
+    }
+  ],
+  "children": [
+    {
+      "label": "controller",
+      "pid": 29,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    },
+    {
+      "label": "benchmark",
+      "pid": 30,
+      "exit_code": 0,
+      "expected_exit_codes": [
+        0
+      ],
+      "forced_kill": false
+    }
+  ],
+  "cleanup_errors": [],
+  "cleanup_passed": true,
+  "details": {
+    "learned_row_time_ns": 32881539125815,
+    "controller_cadence": {
+      "maximum_recorded_tick_gap_ns": 20893877,
+      "nominal_interval_ns": 20000000,
+      "interpretation": "Measured VM scheduling/call/I/O cadence; no hard 20ms scheduling guarantee."
+    }
+  }
+}

@@ -22,6 +22,80 @@ build and agent review gates. M6's actual Zoom recording, instructor access,
 user review and submission remain open. Correctness checks alone do not
 establish benefit.
 
+## Measurement changes after the December replication
+
+Current diagnostic pipeline runs bracket each healthy, live worker's
+`/proc/TID/schedstat` CPU read with the last kernel counter before observation
+began and the next counter after acquisition ended. Each enrolled worker must
+have positive accounted service and a bracketed observation. The verifier
+checks every available bracket, the order of intervals and counter continuity.
+Revision 4 distinguishes in-place slice renewals from actual stops. Revision 5
+also verifies CPU time added after a blocking stop at the prior interval's
+weight. Terminal worker self-reads and edge samples lack live observation
+brackets and are excluded from this comparison.
+
+The allocation probe also checks every bracketed POSIX thread-clock sample
+against the same worker's kernel execution counters. Across physical switches,
+each continuously enrolled worker must retain its accumulated virtual time.
+The check allows a forward wakeup adjustment and unsigned 64-bit wrap. In
+each settled competition phase the probe counts fully observed, exhausted
+1 ms grants ending in a physical switch and reports the median and 99th
+percentile of their actual CPU service.
+
+Pilot and held-out plans bind their selected static and frozen settings to the
+four SHA-256 binary hashes in the calibration receipt. Preparation checks the
+current build before creating a plan. Campaign startup, resume and offline
+analysis check the embedded receipt against the frozen build.
+[Live validation and archived gate checks](../results/solo-dispatch-fixes-20261211-ovGmoP60/summary.md)
+
+New calibration plans use four phases. The most expensive stage follows C, A,
+B, C, producing one scored change in each direction of the rotation. The
+selector records the observed design after validating each manifest and its
+scored windows. New pilot and evaluation plans require all three changes in
+their calibration receipt. Historical plans retain their frozen design.
+The current build passed all 48 four-phase calibration trials.
+[Calibration and reanalysis](../results/eval-coverage-fixes-20261211-VdPUeuP8/summary.md)
+
+Measurement revision 3 verifies every drained request against its final table
+row and checks the finish timestamp against each sampled stage-C completion
+count. Terminal observations must show the full request count at every stage.
+The metric receipt hashes the final table and observation log along with the
+manifest and journals. A contradiction suppresses both performance scores.
+Revision 3 also checks the 1 ms slice bound in diagnostic kernel traces.
+The CPU-allocation and validation results are recorded in the
+[dispatch fix verification](../results/dispatch-fixes-20261211-MxuCIX4d/summary.md).
+
+Measurement revision 2 introduced admission timing. The primary score still
+counts time from each request's intended arrival until completion. A separate
+`requests.admissions.csv` records when the generator first tried to enqueue
+each request and when it succeeded. The benchmark holds these timestamps in
+preallocated memory and writes them after the workload. An orderly failed
+attempt has a blank admission time. Killing the benchmark can leave just the
+header. The existing arrival and completion journals supply partial-run evidence.
+
+The analyzer checks ID order and timing against arrivals and completions. It
+reports intended-to-attempt delay, delay from the later of intended arrival and
+the preceding admission to this attempt, and time spent entering the first
+queue. The last interval includes acquiring the queue mutex and waiting for
+space. A delay on one request can postpone later attempts by the serial producer.
+
+The observer writes one frame for all three stages and the controller writes one
+row per tick. Queue operations signal the consumer waiting for data or the
+producer waiting for space on that queue. Current adaptive runs must reproduce
+each qualified integer weight from the producer's measurements and the logged
+estimator timestamp. Archived trials may only bound the estimator clock. Their
+integration analysis reports the precision available.
+
+The controller reports CPU time and elapsed time over the same interval, from
+the start of its control loop through backend cleanup, final journal sync and
+terminal acknowledgment. Campaign exports divide those two counters for the
+controller CPU percentage. Historical trials with only a CPU total retain that
+total and have no observed-span percentage. The corrected scheduler charges
+weighted virtual time from each task's Linux execution-runtime counter.
+
+The two archived performance campaigns used the earlier implementation. The
+post-fix checks and their scope are recorded in the [validation evidence](../results/evaluation-fixes-20261211-ogFQkz2k/summary.md).
+
 ## Design and separation
 
 All requests contain 3,600,000 operations, distributed across A/B/C as a
@@ -51,7 +125,7 @@ cohort count, phase boundaries, jitter allowance and per-stage work before
 launch. The driver and offline analysis also check the first request and exact
 start and end of every transition window against the frozen workload.
 
-Calibration uses two randomized blocks, three three-second phases, and four
+The November and December calibrations used two randomized blocks, three three-second phases, and four
 candidates per family. Static candidates are (1000,1000,1000), (750,1000,1250),
 (600,900,1500), and (1250,1000,750). Frozen multipliers are (1,1,1), (1,1,1.25),
 (1,1,1.5), and (1,1,2). Within each family, divide a candidate's per-run primary
@@ -132,6 +206,15 @@ CPU service, runnable-delay increments, queue dwell estimates, stage-local
 cohort arrival, observation age, controller cadence and application timing
 provide diagnostic explanations. Requests and transitions within a run are
 never treated as independent experimental replicates.
+
+The diagnostic tables label OS runnable time as sampled. They separately
+give the exact fraction of the offered-to-drained interval during which at
+least two requests were unfinished. This is an upper bound on opportunities
+to choose between two stages with useful work. For each offered transition
+and stage, the export records whether the leading request reached the stage
+before the score window closed and how much window time remained. Each run
+and group reports how many windows closed first. Learning a new cost requires
+the worker to complete a computation after it starts.
 
 ## Overhead, integrity, and failure handling
 

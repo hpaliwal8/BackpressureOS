@@ -10,6 +10,12 @@
 #include <bpf/bpf_core_read.h>
 #include "bpos_wire.h"
 
+/* Resolve kernel enums through BTF. The Rust loader does not initialize the
+ * optional scx C skeleton's enum globals. */
+#undef SCX_ENQ_LAST
+#undef SCX_DSQ_LOCAL
+#undef SCX_TASK_QUEUED
+
 char LICENSE[] SEC("license") = "GPL";
 UEI_DEFINE(uei);
 #define BPOS_DSQ 0
@@ -20,8 +26,8 @@ struct {
     __type(key, u32);
     __type(value, u64);
     /* enqueue, running, dispatch, moved, stopping, event drops,
-     * storage failures, running without custom enqueue */
-    __uint(max_entries, 8);
+     * storage failures, running without custom enqueue, in-place renewals */
+    __uint(max_entries, 9);
 } counters SEC(".maps");
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -49,7 +55,7 @@ struct {
 struct run_info {
     struct bpos_run_event event;
     u32 queued;
-    u32 reserved;
+    u32 blocked;
 };
 struct {
     __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
@@ -119,31 +125,105 @@ void BPF_STRUCT_OPS(bpos_enqueue, struct task_struct *p, u64 flags)
                                               BPF_LOCAL_STORAGE_GET_F_CREATE);
     if (r) r->queued = 1;
     else bump(6);
+    if (flags & bpf_core_enum_value(enum scx_enq_flags, SCX_ENQ_LAST)) {
+        /* Fallback when dispatch could neither renew prev nor move a waiter. */
+        scx_bpf_dsq_insert(p, bpf_core_enum_value(enum scx_dsq_id_flags, SCX_DSQ_LOCAL),
+                           BPOS_SLICE_NS, flags);
+        return;
+    }
     u64 v = p->scx.dsq_vtime;
     if (time_before(v, vtime_now - BPOS_SLICE_NS))
         v = vtime_now - BPOS_SLICE_NS;
     scx_bpf_dsq_insert_vtime(p, BPOS_DSQ, BPOS_SLICE_NS, v, flags);
 }
+static __always_inline u64 service_charge(u64 ran, u32 weight)
+{
+    if (ran <= ~0ULL / BPOS_EQUAL_WEIGHT)
+        return ran * BPOS_EQUAL_WEIGHT / weight;
+    return ran / weight * BPOS_EQUAL_WEIGHT +
+           ran % weight * BPOS_EQUAL_WEIGHT / weight;
+}
+
+static __always_inline void start_interval(struct task_struct *p, struct run_info *r,
+                                            u64 exec_start)
+{
+    /* On a blocking dequeue Linux reports stopping before put_prev's final
+     * update_curr_scx(). Recover any later CPU increment on resumption using
+     * the prior interval's weight. Preserve the wakeup vtime clamp. */
+    r->event.resume_vtime_before = p->scx.dsq_vtime;
+    r->event.resume_cpu_ns = 0;
+    if (r->blocked && exec_start > r->event.exec_stop_ns) {
+        u64 tail = exec_start - r->event.exec_stop_ns;
+        scx_bpf_task_set_dsq_vtime(p, r->event.resume_vtime_before +
+                                   service_charge(tail, r->event.effective_weight));
+        r->event.resume_cpu_ns = tail;
+    }
+    r->blocked = 0;
+    if (time_before(vtime_now, p->scx.dsq_vtime))
+        vtime_now = p->scx.dsq_vtime;
+    r->event.exec_start_ns = exec_start;
+    snapshot_weight(p, &r->event);
+    r->event.start_ns = bpf_ktime_get_ns();
+    r->event.cpu = bpf_get_smp_processor_id();
+    r->event.slice_ns = p->scx.slice;
+}
+static __always_inline void finish_interval(struct task_struct *p, struct run_info *r,
+                                             u64 exec_stop, u64 next_vtime,
+                                             bool runnable, bool renewed)
+{
+    u64 before = p->scx.dsq_vtime;
+    scx_bpf_task_set_dsq_vtime(p, next_vtime);
+    r->event.exec_stop_ns = exec_stop;
+    r->blocked = !runnable;
+    u32 zero = 0;
+    u32 *enabled = bpf_map_lookup_elem(&diagnostics, &zero);
+    if (enabled && *enabled) {
+        r->event.stop_ns = bpf_ktime_get_ns();
+        r->event.vtime_before = before;
+        r->event.vtime_after = READ_ONCE(p->scx.dsq_vtime);
+        r->event.remaining_slice_ns = p->scx.slice;
+        r->event.runnable = runnable;
+        r->event.renewed = renewed;
+        if (bpf_ringbuf_output(&run_events, &r->event, sizeof(r->event), 0)) bump(5);
+    }
+    r->event.start_ns = 0;
+}
 void BPF_STRUCT_OPS(bpos_dispatch, s32 cpu, struct task_struct *prev)
 {
     bump(2);
+    if (prev && (prev->scx.flags & bpf_core_enum_value(enum scx_ent_flags, SCX_TASK_QUEUED))) {
+        struct run_info *r = bpf_task_storage_get(&running_info, prev, 0, 0);
+        if (r && r->event.start_ns) {
+            u64 exec = prev->se.sum_exec_runtime;
+            u64 projected = prev->scx.dsq_vtime +
+                service_charge(exec - r->event.exec_start_ns, r->event.effective_weight);
+            struct task_struct *first = scx_bpf_dsq_peek(BPOS_DSQ);
+            if (!first || time_before(projected, READ_ONCE(first->scx.dsq_vtime))) {
+                /* Linux keeps prev on CPU. Split the charge at one execution
+                 * counter reading so a new weight or expiry takes effect. */
+                finish_interval(prev, r, exec, projected, true, true);
+                scx_bpf_task_set_slice(prev, BPOS_SLICE_NS);
+                start_interval(prev, r, exec);
+                bump(8);
+                return;
+            }
+        }
+    }
     if (scx_bpf_dsq_move_to_local(BPOS_DSQ)) bump(3);
 }
 void BPF_STRUCT_OPS(bpos_running, struct task_struct *p)
 {
     bump(1);
-    if (time_before(vtime_now, p->scx.dsq_vtime))
-        vtime_now = p->scx.dsq_vtime;
+    /* Direct dispatch to an idle CPU can carry the kernel's default slice. */
+    if (p->scx.slice > BPOS_SLICE_NS)
+        scx_bpf_task_set_slice(p, BPOS_SLICE_NS);
     struct run_info *r = bpf_task_storage_get(&running_info, p, 0,
                                                BPF_LOCAL_STORAGE_GET_F_CREATE);
     if (r) {
-        snapshot_weight(p, &r->event);
-        r->event.start_ns = bpf_ktime_get_ns();
-        r->event.cpu = bpf_get_smp_processor_id();
-        r->event.slice_ns = p->scx.slice;
         r->event.custom_enqueue = r->queued;
         r->queued = 0;
         if (!r->event.custom_enqueue) bump(7);
+        start_interval(p, r, p->se.sum_exec_runtime);
     } else bump(6);
 }
 void BPF_STRUCT_OPS(bpos_stopping, struct task_struct *p, bool runnable)
@@ -151,24 +231,14 @@ void BPF_STRUCT_OPS(bpos_stopping, struct task_struct *p, bool runnable)
     struct run_info *r = bpf_task_storage_get(&running_info, p, 0, 0);
     bump(4);
     if (!r || !r->event.start_ns) return;
-    u64 now = bpf_ktime_get_ns();
-    u64 ran = now > r->event.start_ns ? now - r->event.start_ns : 0;
-    /* One run should be short; cap pathological intervals to bound arithmetic. */
-    if (ran > 1000000000ULL) ran = 1000000000ULL;
-    u32 weight = r->event.effective_weight;
-    scx_bpf_task_set_dsq_vtime(p, p->scx.dsq_vtime + ran * BPOS_EQUAL_WEIGHT / weight);
-    u32 zero = 0;
-    u32 *enabled = bpf_map_lookup_elem(&diagnostics, &zero);
-    if (enabled && *enabled) {
-        r->event.stop_ns = now;
-        r->event.remaining_slice_ns = p->scx.slice;
-        r->event.runnable = runnable;
-        if (bpf_ringbuf_output(&run_events, &r->event, sizeof(r->event), 0)) bump(5);
-    }
-    r->event.start_ns = 0;
+    u64 exec = p->se.sum_exec_runtime;
+    u64 charge = service_charge(exec - r->event.exec_start_ns, r->event.effective_weight);
+    finish_interval(p, r, exec, p->scx.dsq_vtime + charge, runnable, false);
 }
 void BPF_STRUCT_OPS(bpos_enable, struct task_struct *p)
 {
+    struct run_info *r = bpf_task_storage_get(&running_info, p, 0, 0);
+    if (r) r->blocked = 0; /* CPU used outside this enrollment has no BP-OS charge. */
     scx_bpf_task_set_dsq_vtime(p, vtime_now);
 }
 s32 BPF_STRUCT_OPS_SLEEPABLE(bpos_init)
@@ -187,5 +257,5 @@ SCX_OPS_DEFINE(bpos_ops,
     .enable = (void *)bpos_enable,
     .init = (void *)bpos_init,
     .exit = (void *)bpos_exit,
-    .flags = SCX_OPS_SWITCH_PARTIAL,
+    .flags = SCX_OPS_SWITCH_PARTIAL | SCX_OPS_ENQ_LAST,
     .name = "bpos");

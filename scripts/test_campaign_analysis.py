@@ -5,12 +5,19 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from contextlib import redirect_stderr, redirect_stdout
+import io
 
 from analyze_campaign import (MODES, RUNNER_HELPERS, VALIDATOR_PATH, analyze_campaign, collect_run, digest,
-                              paired_bootstrap, paired_comparisons)
-from analyze_integration import analyze_run
+                              paired_bootstrap, paired_comparisons, run_metrics)
+from analyze_integration import analyze_run, controller_accounting
 from plan_repetitions import repetition_plan
+from prepare_campaign import main as prepare_campaign
+from run_campaign import calibration_issue, run as run_campaign
+from select_calibration import BINARY_PATHS, SELECTION_RULE, select
 from test_integration_analysis import fixture
+from workload_manifest import ITERATIONS, SCHEMA, load_manifest
 
 
 def paired_fixture(blocks=3):
@@ -27,6 +34,18 @@ def paired_fixture(blocks=3):
 
 
 class PairedAnalysisTests(unittest.TestCase):
+    def test_cpu_percentage_uses_same_controller_span(self):
+        log = '[bpos-controller] ticks=1 cpu_ms=1.000 total_update_us=0.000'
+        record = {'secondary': {'drained_elapsed_ns': 500000}, 'integration': {}}
+        accounting = controller_accounting(log + ' cpu_ns=1000000 wall_ns=5000000 csv=w')
+        record['integration']['controller_accounting'] = accounting
+        self.assertEqual(run_metrics(record)['controller_cpu_percent_of_observed_span'], 20)
+        record['integration']['controller_accounting'] = controller_accounting(log + ' csv=w')
+        self.assertIsNone(run_metrics(record)['controller_cpu_percent_of_observed_span'])
+        self.assertEqual(run_metrics(record)['controller_cpu_ms'], 1)
+        with self.assertRaises(ValueError):
+            controller_accounting(log + ' cpu_ns=1000000 wall_ns=100 csv=w')
+
     def test_paired_differences_cancel_shared_block_offsets(self):
         specs,records=paired_fixture()
         results=paired_comparisons(specs,records,resamples=500)
@@ -124,6 +143,7 @@ class CampaignReceiptTests(unittest.TestCase):
         (directory/'manifests').mkdir()
         specs=[]
         helpers={name:hashlib.sha256(('frozen/'+name).encode()).hexdigest() for name in RUNNER_HELPERS}
+        binaries={name:hashlib.sha256(name.encode()).hexdigest() for name in BINARY_PATHS}
         for block in range(1,blocks+1):
             for mode in modes:
                 identifier=f'b{block}-{mode}'
@@ -131,7 +151,7 @@ class CampaignReceiptTests(unittest.TestCase):
                 run_path.mkdir()
                 fixture(run_path,mode)
                 (run_path/'source-sha256.json').write_text(json.dumps(helpers))
-                (run_path/'binary-sha256.json').write_text('{}')
+                (run_path/'binary-sha256.json').write_text(json.dumps(binaries))
                 analysis=analyze_run(run_path)
                 self.assertTrue(analysis['passed'], analysis['issues'])
                 (run_path/'integration.json').write_text(json.dumps(analysis))
@@ -145,7 +165,9 @@ class CampaignReceiptTests(unittest.TestCase):
               'created_utc':'2026-11-30T00:00:00Z','runner_source_sha256':helpers,
               'configuration':{'capacity':8,'worker_cpu':1,'blocks':blocks,'rates':{'test':1},
                                'phase_seconds':1,'phases':2,'ops_per_ms':1,'jitter_fraction':0,'window_ns':1_500_000_000},
-              'calibration_constants':{'calibration_verified':True,'static':'600,1000,1400','frozen':'1,1,1.5'},
+              'binary_sha256':binaries,
+              'calibration_constants':{'calibration_verified':True,'static':'600,1000,1400','frozen':'1,1,1.5',
+                                       'binary_sha256':dict(binaries)},
               'runs':specs}
         path=directory/'plan.json'
         self.freeze(path,plan)
@@ -180,6 +202,51 @@ class CampaignReceiptTests(unittest.TestCase):
             'reused_runs':reused,'first_new_run_index':reused_count+1}
         self.freeze(path,plan)
 
+    def test_calibration_selector_checks_admission_evidence_when_recorded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path, plan = self.create_plan(directory, modes=('static', 'frozen'))
+            plan.update(selection_rule=SELECTION_RULE, binary_sha256={name: 'a'*64 for name in BINARY_PATHS})
+            plan['configuration'].update(control_cpu=0, timeout=60)
+            for spec in plan['runs']:
+                run = path.parent/'runs'/spec['id']
+                spec.update(label=spec['mode']+'-0', diagnostics=False)
+                metadata = {'schema': SCHEMA, 'sha256': spec['manifest_sha256'], 'request_count': 2,
+                            'config': {'role': 'calibration', 'block': 1, 'regime': 'test'}}
+                (run/'manifest.json').write_text(json.dumps(metadata))
+                (path.parent/spec['manifest']).with_suffix('.json').write_text(json.dumps(metadata))
+                (run/'binary-sha256.json').write_text(json.dumps(plan['binary_sha256']))
+                receipt = json.loads((run/'verification.json').read_text())
+                receipt['configuration'].update(mode=spec['mode'], control_cpu=0, timeout=60, diagnostics=False)
+                (run/'kernel.csv').unlink()
+                if spec['mode'] == 'frozen':
+                    receipt['measurement_revision'] = 2
+                    journal = run/'requests.admissions.csv'
+                    journal.write_text('id,attempted_ns,admitted_ns\n0,1000000000,1000000010\n1,2000000000,2000000010\n')
+                    log = run/'controller.log'
+                    log.write_text(log.read_text().replace(' csv=', ' cpu_ns=50000 wall_ns=2000000000 csv='))
+                (run/'verification.json').write_text(json.dumps(receipt))
+                integration = analyze_run(run)
+                self.assertTrue(integration['passed'], integration['issues'])
+                (run/'integration.json').write_text(json.dumps(integration))
+                (run/'analysis.json').write_text(json.dumps(integration['completion']))
+            self.freeze(path, plan)
+            selection, _ = select(path)
+            self.assertEqual(selection['scored_bottleneck_changes_per_run'], ['C->A'])
+            key = str(journal.relative_to(path.parent))
+            self.assertEqual(selection['inputs_sha256'][key], digest(journal))
+            journal.write_text(journal.read_text().replace('1000000010', '1000000011'))
+            with self.assertRaisesRegex(ValueError, 'changed integration input requests.admissions.csv'):
+                select(path)
+            run = journal.parent
+            integration = json.loads((run/'integration.json').read_text())
+            del integration['input_sha256'][journal.name]
+            del integration['completion']['input_sha256']['admissions']
+            (run/'analysis.json').write_text(json.dumps(integration['completion']))
+            (run/'integration.json').write_text(json.dumps(integration))
+            self.freeze(path, plan)
+            with self.assertRaisesRegex(ValueError, 'incorrect set of metric input hashes'):
+                select(path)
+
     def test_frozen_design_must_describe_actual_replay(self):
         with tempfile.TemporaryDirectory() as directory:
             path, plan = self.create_plan(directory, MODES, blocks=2, role='evaluation')
@@ -199,7 +266,7 @@ class CampaignReceiptTests(unittest.TestCase):
             self.assertTrue(result['complete'],result['failures'])
             self.assertEqual(result['planned_runs'],1)
             self.assertEqual(result['runs'][0]['transition_count'],1)
-            self.assertEqual(result['run_metrics'][0]['primary_area_request_ms'],500)
+            self.assertEqual(result['run_metrics'][0]['primary_area_request_ms'],100)
             self.assertTrue(result['runs'][0]['integration']['full_integration_verified'])
 
     def test_missing_run_retained_and_group_estimate_suppressed(self):
@@ -259,7 +326,9 @@ class CampaignReceiptTests(unittest.TestCase):
             plan,_=self.create_plan(directory,MODES,role='evaluation')
             run=plan.parent/'runs'/'b1-cost'
             journal=run/'requests.completions.csv'
-            journal.write_bytes(journal.read_bytes().replace(b'2500000000', b'2550000000'))
+            # Reordering unique rows preserves their meaning and changes the checkpoint hash.
+            header, first, second = journal.read_bytes().splitlines(keepends=True)
+            journal.write_bytes(header + second + first)
             self.assertTrue(analyze_run(run)['passed'])
             result=analyze_campaign(plan,resamples=10)
             self.assertFalse(result['complete'])
@@ -296,7 +365,7 @@ class CampaignReceiptTests(unittest.TestCase):
             self.assertEqual(repetition_plan(plan), expected)
 
             journal = runs/'b1-full'/'requests.completions.csv'
-            journal.write_bytes(journal.read_bytes().replace(b'2500000000', b'2550000000'))
+            journal.write_bytes(journal.read_bytes().replace(b'2100000000', b'2150000000'))
             with self.assertRaisesRegex(ValueError, 'checkpoint_input_hash_mismatch'):
                 repetition_plan(plan)
 
@@ -386,6 +455,72 @@ class CampaignReceiptTests(unittest.TestCase):
                 result=analyze_campaign(path,resamples=100)
                 self.assertIn(code,[i['code'] for i in result['issues']])
                 self.assertTrue(all(r['estimate'] is None for r in result['comparisons']))
+
+    def test_prepare_refuses_stale_calibration_before_creating_output(self):
+        for role in ('pilot', 'evaluation'):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
+                out = Path(directory)/'campaign'
+                selection = Path(directory)/'selection.json'
+                selected = {'calibration_verified':True, 'static':'600,900,1500', 'frozen':'1,1,1.25',
+                            'binary_sha256':{name:'b'*64 for name in BINARY_PATHS}}
+                selection.write_text(json.dumps(selected))
+                argv = ['prepare', '--role', role, '--blocks', '1', '--output', str(out), '--constants', str(selection)]
+                with patch('sys.argv', argv), patch('prepare_campaign.digest', return_value='a'*64), \
+                        redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                    prepare_campaign()
+                self.assertIn('calibration_binary_hash_mismatch', err.getvalue())
+                self.assertFalse(out.exists())
+
+    def test_new_calibration_and_its_consumers_require_the_complete_rotation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out=Path(directory)/'calibration'
+            argv=['prepare','--role','calibration','--blocks','1','--output',str(out)]
+            with patch('sys.argv',argv), patch('prepare_campaign.digest',return_value='a'*64), redirect_stdout(io.StringIO()):
+                prepare_campaign()
+            plan=json.loads((out/'plan.json').read_text())
+            self.assertTrue(plan['configuration']['require_full_bottleneck_rotation'])
+            for manifest in {spec['manifest'] for spec in plan['runs']}:
+                stages={}
+                for row in load_manifest(out/manifest):
+                    stage=max(ITERATIONS,key=lambda key:row[key])
+                    stages.setdefault(row['phase'],stage)
+                self.assertEqual(list(stages.values()), ['iterations_c','iterations_a','iterations_b','iterations_c'])
+
+        with tempfile.TemporaryDirectory() as directory:
+            path,plan=self.create_plan(directory, MODES, role='evaluation')
+            plan['configuration']['require_full_bottleneck_rotation']=True
+            constants=plan['calibration_constants']
+            constants['scored_bottleneck_changes_per_run']=['C->A','A->B']
+            self.freeze(path,plan)
+            with patch('run_campaign.run_trial') as launch, self.assertRaisesRegex(ValueError,'calibration_missing_bottleneck_change'):
+                run_campaign(path)
+            launch.assert_not_called()
+            self.assertIn('calibration_missing_bottleneck_change',[i['code'] for i in analyze_campaign(path,resamples=10)['issues']])
+            self.assertIsNone(calibration_issue(constants, plan['binary_sha256']))  # Original protocol.
+            constants['scored_bottleneck_changes_per_run'].append('B->C')
+            self.assertIsNone(calibration_issue(constants, plan['binary_sha256'], require_full_rotation=True))
+
+    def test_launch_resume_and_analysis_bind_controls_to_all_four_artifacts(self):
+        for role in ('pilot', 'evaluation'):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
+                path, plan = self.create_plan(directory, MODES, role=role)
+                hashes = plan['binary_sha256']
+                constants = plan['calibration_constants']
+                self.assertIsNone(calibration_issue(constants, hashes))
+                name = next(iter(hashes))
+                for bad in (None, {}, {**hashes, name:'bad'}, {**hashes, 'extra':'a'*64}):
+                    self.assertEqual(calibration_issue(dict(constants, binary_sha256=bad), hashes),
+                                     'calibration_binary_manifest_invalid')
+                    self.assertEqual(calibration_issue(constants, bad), 'calibration_binary_manifest_invalid')
+                constants['binary_sha256'][name] = 'b'*64
+                self.freeze(path, plan)
+                with patch('run_campaign.run_trial') as launch, self.assertRaisesRegex(ValueError, 'calibration_binary_hash_mismatch'):
+                    run_campaign(path)
+                launch.assert_not_called()
+                self.assertFalse((path.parent/'execution.jsonl').exists())
+                result = analyze_campaign(path, resamples=10)
+                self.assertIn('calibration_binary_hash_mismatch', [i['code'] for i in result['issues']])
+                self.assertFalse(result['complete'])
 
     def test_all_spec_controls_must_match_embedded_frozen_calibration(self):
         with tempfile.TemporaryDirectory() as directory:

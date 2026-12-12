@@ -29,11 +29,11 @@ class LatencyDistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run,record=trace_record(directory)
             values,metadata,hashes=load_run(record,run)
-            self.assertEqual(values,[500000000,500000000])
+            self.assertEqual(values,[100000000,100000000])
             self.assertEqual(metadata['completed_requests'],2)
             self.assertEqual(metadata['zero_latency_requests'],0)
             self.assertEqual(metadata['sorted_latency_ns_sha256'],
-                             hashlib.sha256(b'500000000\n500000000\n').hexdigest())
+                             hashlib.sha256(b'100000000\n100000000\n').hexdigest())
             self.assertEqual(hashes['requests.arrivals.csv'],digest(run/'requests.arrivals.csv'))
 
     def test_changed_or_unhashed_journal_refused(self):
@@ -58,7 +58,7 @@ class LatencyDistributionTests(unittest.TestCase):
                 write_csv(path,rows);record['input_sha256'][path.name]=digest(path)
                 if case=='zero':
                     values,metadata,_=load_run(record,run)
-                    self.assertEqual(values,[0,500000000])
+                    self.assertEqual(values,[0,100000000])
                     self.assertEqual(metadata['zero_latency_requests'],1)
                 else:
                     with self.assertRaises(ValueError):load_run(record,run)

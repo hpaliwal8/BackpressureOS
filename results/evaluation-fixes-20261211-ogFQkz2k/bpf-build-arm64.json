@@ -1,0 +1,218 @@
+{
+  "kernel_release": "7.0.0-44-generic",
+  "kernel_source_package": "linux-source-7.0.0\t7.0.0-44.44",
+  "compiler": "Ubuntu clang version 21.1.8 (6ubuntu1)\nTarget: aarch64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /usr/lib/llvm-21/bin",
+  "bpftool": "bpftool v7.7.0\nusing libbpf v1.7\nfeatures:",
+  "commands": [
+    [
+      "tar",
+      "xjf",
+      "/usr/src/linux-source-7.0.0/linux-source-7.0.0.tar.bz2",
+      "-C",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr",
+      "--wildcards",
+      "*/tools/sched_ext/include"
+    ],
+    "bpftool btf dump file /sys/kernel/btf/vmlinux format c > /tmp/bpos-7.0.0-44-build.sntYmhWr/vmlinux.h",
+    [
+      "clang",
+      "-g",
+      "-D__TARGET_ARCH_arm64",
+      "-mlittle-endian",
+      "-I/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include",
+      "-I/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/bpf-compat",
+      "-I/tmp/bpos-7.0.0-44-build.sntYmhWr",
+      "-I/home/vboxuser/linux/tools/sched_ext/build/include",
+      "-idirafter",
+      "/usr/include/aarch64-linux-gnu",
+      "-idirafter",
+      "/usr/include",
+      "-Wall",
+      "-Wno-compare-distinct-pointer-types",
+      "-Wno-microsoft-anon-tag",
+      "-fms-extensions",
+      "-O2",
+      "-mcpu=v3",
+      "-target",
+      "bpf",
+      "-c",
+      "bpf/scx_bpos.bpf.c",
+      "-o",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/initial.bpf.o"
+    ],
+    [
+      "bpftool",
+      "gen",
+      "object",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link1.bpf.o",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/initial.bpf.o"
+    ],
+    [
+      "bpftool",
+      "gen",
+      "object",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link2.bpf.o",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link1.bpf.o"
+    ],
+    [
+      "bpftool",
+      "gen",
+      "object",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link3.bpf.o",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link2.bpf.o"
+    ],
+    [
+      "cp",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link3.bpf.o",
+      "results/evaluation-fixes-20261211-ogFQkz2k/scx_bpos-arm64.bpf.o"
+    ],
+    [
+      "cargo",
+      "build",
+      "--release",
+      "--locked",
+      "--offline",
+      "--manifest-path",
+      "crates/bpos-loader/Cargo.toml"
+    ],
+    [
+      "cargo",
+      "build",
+      "--release",
+      "--locked",
+      "--offline",
+      "-p",
+      "bpos-benchmark",
+      "--bin",
+      "weight-probe"
+    ]
+  ],
+  "dependencies_sha256": {
+    "/home/vboxuser/linux/tools/sched_ext/build/include/bpf/bpf_core_read.h": "ffd0d663cb7f3a5c243c7dfc13313438bb83c73d6646da92ef1e912a8d5d9e35",
+    "/home/vboxuser/linux/tools/sched_ext/build/include/bpf/bpf_helper_defs.h": "ebcd44514b37cbd4459b5b637dcb39a43d9adee94496c3afe2ee5219b5c8a3a5",
+    "/home/vboxuser/linux/tools/sched_ext/build/include/bpf/bpf_helpers.h": "04575f99655917175eef6f44ecc50c081f4e4bfe9b1242d5ecc82f2a57cb3865",
+    "/home/vboxuser/linux/tools/sched_ext/build/include/bpf/bpf_tracing.h": "84f497bcc97544189255ded585b11f82442fc4f518cf56f6adc4b9d1575756d7",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/common.bpf.h": "aad6f6cda8d52711125d9e73fb22c199043b4fd4cc709703fef25ca3d4ad7dba",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/compat.bpf.h": "639e78ef46ef4e99b157e9e4a55ab7a0a6e8d7aaf3b119343069845d358ad602",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/enum_defs.autogen.h": "e218d3c0ce7bbf264e654441a8fef85a5be9b0dc031e86655e5609b6083a51c6",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/enums.autogen.bpf.h": "ae14f3a646335121295bff5ad078aaa214f3a9fe6b99fd2376b21ffaa3b9546a",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/enums.bpf.h": "b7e75ff4337edcbb16f38bdf32a7c0caecba985366116129319592ec05eecb0d",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/user_exit_info.bpf.h": "13b1b94cd3d2253fe7752e366c7f8263ed9153366daed7126178a22ee5d545cf",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/user_exit_info_common.h": "11330e9e9494ac32232fd8c91ac4914beab8bcbe290ef65886693076f0649f69",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/vmlinux.h": "4851aeee4776d4ac1d50322015a77e0ced8a3ea791cf6d27f2e4a051aa235fdd",
+    "/usr/include/asm-generic/errno-base.h": "2c148e92b8318deeb767fabd60822113e575ee664ff09a1873aed8f7a495793c",
+    "/usr/include/asm-generic/errno.h": "651dbafba40d561d5ba2d6dc43263238e3894e91942d30af925971dc92230daf",
+    "bpf/bpos_wire.h": "91797ca9478e643e9570dd2be882bc73e10e56219ece4b2a25337477cb93d227",
+    "bpf/scx_bpos.bpf.c": "21213f367d7afff65d1ed1b106b4363f37a83af4288ebb838a7caeb164b3f5f3"
+  },
+  "raw_btf_sha256": "1788bc838d1603f3a18a47259f83f4ca268bed9c78c13d21b06ff6b60ed2ef46",
+  "kernel_sched_ext_source_excerpt_sha256": "d7532f2c9b47b4458dfcb852a3a1b657b74d0c81f179385cb256b8b06d1c352b",
+  "artifacts_sha256": {
+    "bpf/build/scx_bpos.bpf.o": "1e0936d488b103d6751a4a139d55bff7479021c8c7f8c8ced734ccf5f124a695",
+    "crates/bpos-loader/target/release/bpos-loader": "3e1768ef2cf1fe95245c3831576b59cfbfca925c39c1ed2f6eab090eb8f332f3",
+    "target/release/weight-probe": "c5253f2a85d0d94a2a5bf6eaac687266b8f7f2bb7d21f0a7ee00c8b52712927d"
+  },
+  "sections_comparison": {
+    ".strtab": {
+      "original": "62ff2c0d2e4c3d64180355c264e0b3dca47327e37efe41cd45d3ef2f80175d47",
+      "arm64": "62ff2c0d2e4c3d64180355c264e0b3dca47327e37efe41cd45d3ef2f80175d47"
+    },
+    ".symtab": {
+      "original": "22cc631c301a76abac5ceb3511cc2589a4eb9434fde1bccf4749a7557b00afc5",
+      "arm64": "22cc631c301a76abac5ceb3511cc2589a4eb9434fde1bccf4749a7557b00afc5"
+    },
+    "struct_ops/bpos_enqueue": {
+      "original": "f50ef1abc543e4f27ec964597216ac06d67659a17038eb4754e2ff84d90d3e40",
+      "arm64": "f50ef1abc543e4f27ec964597216ac06d67659a17038eb4754e2ff84d90d3e40"
+    },
+    "struct_ops/bpos_dispatch": {
+      "original": "a01f40238eaab9de166eca9eff54a494d9c2947e5498053ca552d179432bb662",
+      "arm64": "a01f40238eaab9de166eca9eff54a494d9c2947e5498053ca552d179432bb662"
+    },
+    "struct_ops/bpos_running": {
+      "original": "e04815710c3d29d8d660137fb596ca68ad115f817d707179f835aec55d39a693",
+      "arm64": "e04815710c3d29d8d660137fb596ca68ad115f817d707179f835aec55d39a693"
+    },
+    "struct_ops/bpos_stopping": {
+      "original": "c0bbc72299ef4efd6dcc3bce45b0087211429026b96f95ae94fa826cfefe3ab5",
+      "arm64": "c0bbc72299ef4efd6dcc3bce45b0087211429026b96f95ae94fa826cfefe3ab5"
+    },
+    "struct_ops/bpos_enable": {
+      "original": "7207b5b9687c4a0d60a68c2994aa85a0ed10bc02a2042e2519824a69b7edd9ec",
+      "arm64": "7207b5b9687c4a0d60a68c2994aa85a0ed10bc02a2042e2519824a69b7edd9ec"
+    },
+    "struct_ops.s/bpos_init": {
+      "original": "5fea56bab0c6b2ccda0064f32d5d1df5432392a0b477aba0b3358254f919be3b",
+      "arm64": "5fea56bab0c6b2ccda0064f32d5d1df5432392a0b477aba0b3358254f919be3b"
+    },
+    "struct_ops/bpos_exit": {
+      "original": "cf4a987f4e15bf15462c1407ce50378aef3db82a4d100f8625b0eb0e06d2b903",
+      "arm64": "cf4a987f4e15bf15462c1407ce50378aef3db82a4d100f8625b0eb0e06d2b903"
+    },
+    "license": {
+      "original": "b20d0dac092c812b64f524c77de4a7557346c116ba13b90a441995cc4184021a",
+      "arm64": "b20d0dac092c812b64f524c77de4a7557346c116ba13b90a441995cc4184021a"
+    },
+    ".struct_ops.link": {
+      "original": "5da1de1e55aa7025ecbeac011e102838ede6778965a064ca09ddd18e0834c9de",
+      "arm64": "5da1de1e55aa7025ecbeac011e102838ede6778965a064ca09ddd18e0834c9de"
+    },
+    ".rodata": {
+      "original": "0e58f1a1ffb3e41e98718d7f0f180cad2f2dafb659737a4c2bd951c7851112e1",
+      "arm64": "0e58f1a1ffb3e41e98718d7f0f180cad2f2dafb659737a4c2bd951c7851112e1"
+    },
+    ".data.uei_dump": {
+      "original": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "arm64": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
+    },
+    ".data": {
+      "original": "4717e5fb82c0ee85a7c97d022f410990a62efa2492070e42385cfeab67afd619",
+      "arm64": "4717e5fb82c0ee85a7c97d022f410990a62efa2492070e42385cfeab67afd619"
+    },
+    ".maps": {
+      "original": "86d2cf5b090f43ee54d8f7c1dcf746a853951191457ff6dac96269a9d24860b9",
+      "arm64": "86d2cf5b090f43ee54d8f7c1dcf746a853951191457ff6dac96269a9d24860b9"
+    },
+    ".relstruct_ops/bpos_enqueue": {
+      "original": "563bf3e3c041aae8fd66c740c21d8654458f5cdc3e0d48fac684ac7303043adb",
+      "arm64": "563bf3e3c041aae8fd66c740c21d8654458f5cdc3e0d48fac684ac7303043adb"
+    },
+    ".relstruct_ops/bpos_dispatch": {
+      "original": "c6af71c696692902faf639a59db45ea74b1a946293184232d7b3fc7c05603c1d",
+      "arm64": "c6af71c696692902faf639a59db45ea74b1a946293184232d7b3fc7c05603c1d"
+    },
+    ".relstruct_ops/bpos_running": {
+      "original": "d48824f58ea36d578640ab250fb57e96268f4c8c03ac08ab8eee1e2c7f9cbc1c",
+      "arm64": "d48824f58ea36d578640ab250fb57e96268f4c8c03ac08ab8eee1e2c7f9cbc1c"
+    },
+    ".relstruct_ops/bpos_stopping": {
+      "original": "cb5adf28ca3e9204b4684569eba9b8d45c76021f003d509d7f18e74dbd8ea73a",
+      "arm64": "cb5adf28ca3e9204b4684569eba9b8d45c76021f003d509d7f18e74dbd8ea73a"
+    },
+    ".relstruct_ops/bpos_enable": {
+      "original": "ac0b665bd020c167298f066f817485a5a6f6ea64969957fa72afa216ffd19acb",
+      "arm64": "ac0b665bd020c167298f066f817485a5a6f6ea64969957fa72afa216ffd19acb"
+    },
+    ".relstruct_ops.s/bpos_init": {
+      "original": "b968e22b35da317ea1b10219594a5b88f08904370f4f014e12b9964c266525e7",
+      "arm64": "b968e22b35da317ea1b10219594a5b88f08904370f4f014e12b9964c266525e7"
+    },
+    ".relstruct_ops/bpos_exit": {
+      "original": "86205b2c94783fdc1561eb4263115ca780a320b1254c22e88e0572a404fc0fd7",
+      "arm64": "86205b2c94783fdc1561eb4263115ca780a320b1254c22e88e0572a404fc0fd7"
+    },
+    ".rel.struct_ops.link": {
+      "original": "766b50e6d139f2b887c2636de12032bd9b1e9f5704b29c8bce2ee11e96f2f319",
+      "arm64": "766b50e6d139f2b887c2636de12032bd9b1e9f5704b29c8bce2ee11e96f2f319"
+    },
+    ".BTF": {
+      "original": "5230fde0b17dde2b6a91c3b4fda5bffed822f9922da4c564d1b8c85d2fb47559",
+      "arm64": "7d1f8062422fda3f87a35b4af298ebbea9b076b241031a518d39fa11d7deac0e"
+    },
+    ".BTF.ext": {
+      "original": "89cf6ecf7a0c8b8feb2a5f583bcbc54b2f32cd8f698e348b221af856b84df729",
+      "arm64": "89cf6ecf7a0c8b8feb2a5f583bcbc54b2f32cd8f698e348b221af856b84df729"
+    }
+  },
+  "raw_btf_types_match": false
+}

@@ -1,0 +1,115 @@
+{
+  "kernel_release": "7.0.0-44-generic",
+  "kernel_source_package": "linux-source-7.0.0\t7.0.0-44.44",
+  "compiler": "Ubuntu clang version 21.1.8 (6ubuntu1)\nTarget: aarch64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /usr/lib/llvm-21/bin",
+  "bpftool": "bpftool v7.7.0\nusing libbpf v1.7\nfeatures:",
+  "commands": [
+    [
+      "tar",
+      "xjf",
+      "/usr/src/linux-source-7.0.0/linux-source-7.0.0.tar.bz2",
+      "-C",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr",
+      "--wildcards",
+      "*/tools/sched_ext/include"
+    ],
+    "bpftool btf dump file /sys/kernel/btf/vmlinux format c > /tmp/bpos-7.0.0-44-build.sntYmhWr/vmlinux.h",
+    [
+      "clang",
+      "-g",
+      "-D__TARGET_ARCH_x86",
+      "-mlittle-endian",
+      "-I/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include",
+      "-I/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/bpf-compat",
+      "-I/tmp/bpos-7.0.0-44-build.sntYmhWr",
+      "-I/home/vboxuser/linux/tools/sched_ext/build/include",
+      "-idirafter",
+      "/usr/include/x86_64-linux-gnu",
+      "-idirafter",
+      "/usr/include",
+      "-Wall",
+      "-Wno-compare-distinct-pointer-types",
+      "-Wno-microsoft-anon-tag",
+      "-fms-extensions",
+      "-O2",
+      "-mcpu=v3",
+      "-target",
+      "bpf",
+      "-c",
+      "bpf/scx_bpos.bpf.c",
+      "-o",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/initial.bpf.o"
+    ],
+    [
+      "bpftool",
+      "gen",
+      "object",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link1.bpf.o",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/initial.bpf.o"
+    ],
+    [
+      "bpftool",
+      "gen",
+      "object",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link2.bpf.o",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link1.bpf.o"
+    ],
+    [
+      "bpftool",
+      "gen",
+      "object",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link3.bpf.o",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link2.bpf.o"
+    ],
+    [
+      "cp",
+      "/tmp/bpos-7.0.0-44-build.sntYmhWr/link3.bpf.o",
+      "bpf/build/scx_bpos.bpf.o"
+    ],
+    [
+      "cargo",
+      "build",
+      "--release",
+      "--locked",
+      "--offline",
+      "--manifest-path",
+      "crates/bpos-loader/Cargo.toml"
+    ],
+    [
+      "cargo",
+      "build",
+      "--release",
+      "--locked",
+      "--offline",
+      "-p",
+      "bpos-benchmark",
+      "--bin",
+      "weight-probe"
+    ]
+  ],
+  "dependencies_sha256": {
+    "/home/vboxuser/linux/tools/sched_ext/build/include/bpf/bpf_core_read.h": "ffd0d663cb7f3a5c243c7dfc13313438bb83c73d6646da92ef1e912a8d5d9e35",
+    "/home/vboxuser/linux/tools/sched_ext/build/include/bpf/bpf_helper_defs.h": "ebcd44514b37cbd4459b5b637dcb39a43d9adee94496c3afe2ee5219b5c8a3a5",
+    "/home/vboxuser/linux/tools/sched_ext/build/include/bpf/bpf_helpers.h": "04575f99655917175eef6f44ecc50c081f4e4bfe9b1242d5ecc82f2a57cb3865",
+    "/home/vboxuser/linux/tools/sched_ext/build/include/bpf/bpf_tracing.h": "84f497bcc97544189255ded585b11f82442fc4f518cf56f6adc4b9d1575756d7",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/common.bpf.h": "aad6f6cda8d52711125d9e73fb22c199043b4fd4cc709703fef25ca3d4ad7dba",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/compat.bpf.h": "639e78ef46ef4e99b157e9e4a55ab7a0a6e8d7aaf3b119343069845d358ad602",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/enum_defs.autogen.h": "e218d3c0ce7bbf264e654441a8fef85a5be9b0dc031e86655e5609b6083a51c6",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/enums.autogen.bpf.h": "ae14f3a646335121295bff5ad078aaa214f3a9fe6b99fd2376b21ffaa3b9546a",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/enums.bpf.h": "b7e75ff4337edcbb16f38bdf32a7c0caecba985366116129319592ec05eecb0d",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/user_exit_info.bpf.h": "13b1b94cd3d2253fe7752e366c7f8263ed9153366daed7126178a22ee5d545cf",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/linux-source-7.0.0/tools/sched_ext/include/scx/user_exit_info_common.h": "11330e9e9494ac32232fd8c91ac4914beab8bcbe290ef65886693076f0649f69",
+    "/tmp/bpos-7.0.0-44-build.sntYmhWr/vmlinux.h": "4851aeee4776d4ac1d50322015a77e0ced8a3ea791cf6d27f2e4a051aa235fdd",
+    "/usr/include/asm-generic/errno-base.h": "2c148e92b8318deeb767fabd60822113e575ee664ff09a1873aed8f7a495793c",
+    "/usr/include/asm-generic/errno.h": "651dbafba40d561d5ba2d6dc43263238e3894e91942d30af925971dc92230daf",
+    "bpf/bpos_wire.h": "91797ca9478e643e9570dd2be882bc73e10e56219ece4b2a25337477cb93d227",
+    "bpf/scx_bpos.bpf.c": "21213f367d7afff65d1ed1b106b4363f37a83af4288ebb838a7caeb164b3f5f3"
+  },
+  "raw_btf_sha256": "1788bc838d1603f3a18a47259f83f4ca268bed9c78c13d21b06ff6b60ed2ef46",
+  "kernel_sched_ext_source_excerpt_sha256": "d7532f2c9b47b4458dfcb852a3a1b657b74d0c81f179385cb256b8b06d1c352b",
+  "artifacts_sha256": {
+    "bpf/build/scx_bpos.bpf.o": "d2c913d8329a9c2f40558f7ea5c43bb7f9f1f9dd63fe8e4998427ec6d9eb5ab3",
+    "crates/bpos-loader/target/release/bpos-loader": "3e1768ef2cf1fe95245c3831576b59cfbfca925c39c1ed2f6eab090eb8f332f3",
+    "target/release/weight-probe": "c5253f2a85d0d94a2a5bf6eaac687266b8f7f2bb7d21f0a7ee00c8b52712927d"
+  }
+}

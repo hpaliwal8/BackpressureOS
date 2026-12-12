@@ -24,10 +24,16 @@ DEFAULT_WINDOW_NS = 1_500_000_000
 U64_MAX = (1 << 64) - 1
 MAX_STAGE_ITERATIONS = 500_000_000
 COSTS = [(2, 3, 4), (4, 2, 3), (3, 4, 2)]
+FULL_ROTATION_PHASES = 1 + len(COSTS)  # The first cohort has no scored transition.
 MAX_OPS_PER_MS = MAX_STAGE_ITERATIONS // max(map(max, COSTS))
 
 
-def read_integer_csv(path, fields):
+def scored_bottleneck_changes(phases):
+    stages = ["ABC"[cost.index(max(cost))] for cost in COSTS]
+    return [f"{stages[(i-1) % len(stages)]}->{stages[i % len(stages)]}" for i in range(1, phases)]
+
+
+def read_integer_csv(path, fields, *, nullable=()):
     """Reject ambiguous schemas, malformed/truncated rows, and non-u64 values."""
     with Path(path).open(newline="") as stream:
         reader = csv.reader(stream, strict=True)
@@ -37,12 +43,17 @@ def read_integer_csv(path, fields):
         for line, values in enumerate(reader, 2):
             if len(values) != len(fields):
                 raise ValueError(f"{path}:{line}: expected {len(fields)} columns")
-            if any(re.fullmatch(r"[0-9]+", value) is None for value in values):
-                raise ValueError(f"{path}:{line}: fields must be unsigned decimal integers")
-            numbers = [int(value) for value in values]
-            if any(value > U64_MAX for value in numbers):
-                raise ValueError(f"{path}:{line}: integer exceeds u64")
-            rows.append(dict(zip(fields, numbers)))
+            row = {}
+            for field, value in zip(fields, values):
+                if value == "" and field in nullable:
+                    row[field] = None
+                elif re.fullmatch(r"[0-9]+", value) is None:
+                    raise ValueError(f"{path}:{line}: fields must be unsigned decimal integers")
+                else:
+                    row[field] = int(value)
+                    if row[field] > U64_MAX:
+                        raise ValueError(f"{path}:{line}: integer exceeds u64")
+            rows.append(row)
     return rows
 
 
@@ -89,6 +100,8 @@ def frozen_cohorts(path, config, regime):
             or not 0 <= jitter <= Fraction(45, 100) or type(phases) is not int or phases < 2
             or type(unit) is not int or not 1 <= unit <= MAX_OPS_PER_MS):
         raise ValueError('invalid frozen workload dimensions')
+    if config.get('require_full_bottleneck_rotation') and phases < FULL_ROTATION_PHASES:
+        raise ValueError('frozen workload omits a scored bottleneck change')
     count = math.ceil(rate * duration)
     if len(rows) != phases * count:
         raise ValueError(f'frozen workload requires {phases} cohorts of {count} requests')
@@ -159,7 +172,7 @@ def generate(ops_per_ms, rate="100", phase_seconds="5", phases=6, seed=0, jitter
                 offset = max(previous + 1, min(offset, phase_ns - 1))
             previous = offset
             row = {"id": len(rows), "phase": phase, "offset_ns": phase * phase_ns + offset}
-            row.update({key: ops_per_ms * cost for key, cost in zip(ITERATIONS, COSTS[phase % 3])})
+            row.update({key: ops_per_ms * cost for key, cost in zip(ITERATIONS, COSTS[phase % len(COSTS)])})
             rows.append(row)
     return validate_manifest(rows)
 

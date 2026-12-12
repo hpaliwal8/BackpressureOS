@@ -18,7 +18,7 @@ import tarfile
 import time
 import traceback
 
-from analyze_weight_step import CPU_BIN_NS, MAX_ENDPOINT_BRACKET_NS, REPETITIONS, SAMPLE_INTERVAL_MS, analyze_trial
+from analyze_weight_step import CPU_BIN_NS, MAX_ENDPOINT_BRACKET_NS, MIN_SOLO_RENEWAL_SHARE, REPETITIONS, SAMPLE_INTERVAL_MS, analyze_trial
 
 ROOT = Path(__file__).resolve().parent.parent
 PINS = [Path('/sys/fs/bpf') / name for name in ('bpos_stage_weights', 'bpos_stage_tids')]
@@ -162,7 +162,8 @@ def trial(out, args):
         save(out/'verification.json', report)
     if report['error'] is None and report['cleanup_passed']:
         try:
-            analysis = analyze_trial(out, args.suite, args.worker_cpu)
+            analysis = analyze_trial(out, args.suite, args.worker_cpu, require_cpu_charge=True,
+                                     bounded_slices=True, require_renewals=True, require_resume=True)
             save(out/'analysis.json', analysis)
             report['passed'] = analysis['passed']
         except Exception as exc:
@@ -209,11 +210,16 @@ def run_suite(args):
                 'publication_expiry_ms': 250, 'worker_cpu': args.worker_cpu,
                 'control_cpu': args.control_cpu, 'minimum_settled_cpu_utilization': .80,
                 'cpu_capacity_check': 'Summed thread CPU increments must fit one CPU within the measured window and its enclosing sample brackets.',
+                'worker_cpu_check': 'Bracket each independent thread-clock read with execution counters from the same worker and check virtual-time continuity on return.',
                 'publication_phase_settling_ms': 100, 'require_zero_event_drops': True,
+                'require_cpu_charge': True, 'bounded_slices': True, 'require_renewals': True,
+                'require_resume_accounting': True,
                 'minimum_stress_writes': 1000, 'minimum_stress_reads_per_stage_per_vector': 20,
                 'intentional_sigterm_after_ms': args.interrupt_after_ms,
-                'require_sampled_workers_runnable': True,
+                'require_sampled_workers_runnable': 'Active workers runnable, inactive workers sleeping.',
                 'note': 'VM mechanism validation, not a pipeline performance comparison'}
+    if args.suite == 'solo':
+        protocol['minimum_solo_exhausted_renewal_share'] = MIN_SOLO_RENEWAL_SHARE
     save(out/'protocol.json', protocol)
     os.sched_setaffinity(0, {args.control_cpu})
     results = []

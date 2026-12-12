@@ -1,0 +1,13 @@
+\paragraph{When could weights change progress?}
+At 40/s, multiple full-policy workers were runnable for just 0.61\% of observed time (Table~\ref{tab:diagnostics}). Independently, the arrival and completion logs show that two or more requests were unfinished for 0.57\% of the workload span. For almost the whole run, choosing between two workers could do little to help. At 105/s, observed competition rose to 15.02\%. Full completed 104.79 requests/s, close to the 105/s offered. The primary interval at that load spans roughly 3.4 fewer to 2.6 more unfinished requests. The sample leaves small changes unresolved.
+
+\paragraph{What changed under overload?}
+At 160/s the three workers consumed 8.787 ms of CPU per completed request under full. One fully occupied CPU at that cost can finish about 114 requests/s. Observed throughput was 113.81/s, while the workload offered 160/s. The mean of the 30 run-level 99th-percentile latencies reached 7.28 s, compared with 24 ms at 40/s (Fig.~\ref{fig:cdf}). Giving one worker a larger share still leaves the same total worker CPU budget.
+
+Live feedback visibly changed where work waited. B's input was full for 3.55\% of observed time under full and 41.89\% under frozen at 160/s. Yet the ingress queue was full about 98\% of the time under full, and its end-to-end primary score was higher. Draining the middle queue can move waiting upstream while leaving requests in the system. These sampled occupancies support that explanation. They do not isolate the cause of the treatment difference.
+
+\paragraph{What could the controller see in time?}
+At 160/s, new-phase work reached A after 3.62 s on average under full. In 123 of 150 windows, even A had yet to start processing a new-phase request when the 1.5 s window closed. Meanwhile, healthy observations took about 10.4 ms on average to reach the end of the backend update. This gap in timescales matters. The controller could react to the existing queues, but it could only learn the new computation cost once a worker had actually performed it. We kept every window at its original offered boundary.
+
+\paragraph{Cost of observation and control.}
+Across the three full-policy loads, the mean controller CPU totals per run were 98, 98 and 147 ms. The observer used 86, 85 and 120 ms. Mean backend update and readback time ranged from 4.2 to 4.7~$\mu$s across loads. These measurements describe components of the instrumented system. Estimating total scheduling overhead would also require a matched workload with the instrumentation removed.

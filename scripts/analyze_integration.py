@@ -7,7 +7,7 @@ for bpos, complete kernel-consumption diagnostics. Sampled dwell and service
 associations do not imply proportional reservations in a blocking pipeline.
 """
 import argparse
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 import csv
 from decimal import Decimal, InvalidOperation
@@ -125,6 +125,120 @@ def weights(row, prefix='weight_'):
     return tuple(integer(row, prefix+s) for s in STAGES)
 
 
+def policy_blend(previous, target, last, now):
+    """Enclose a 100 ms EWMA, using a point interval for an exact clock."""
+    def retention(elapsed_ns):
+        return math.exp(-(max(0, elapsed_ns) / 1_000_000) / 100.0)
+
+    early = retention(now[0] - last[1])
+    late = retention(now[1] - last[0]) if now[0] != now[1] or last[0] != last[1] else early
+    return (min(a * previous[0] + (1 - a) * target[0] for a in (early, late)),
+            max(a * previous[1] + (1 - a) * target[1] for a in (early, late)))
+
+
+def policy_proportions(values, floor, scale):
+    """Bound each floor + scale * value / total using positive stage values."""
+    if all(lo == hi for lo, hi in values):
+        total = values[0][0] + values[1][0] + values[2][0]
+        points = [floor + scale * lo / total for lo, _ in values]
+        return [(v, v) for v in points]
+    proportions = []
+    for stage, (lo, hi) in enumerate(values):
+        others = [pair for i, pair in enumerate(values) if i != stage]
+        proportions.append((floor + scale * lo / (lo + others[0][1] + others[1][1]),
+                            floor + scale * hi / (hi + others[0][0] + others[1][0])))
+    return proportions
+
+
+def policy_integer_bounds(shares, exact):
+    if exact:
+        values = [pair[0] for pair in shares]
+        total = values[0] + values[1] + values[2]
+        raw = [v / total * 3000 for v in values]
+        output = [math.floor(x) for x in raw]
+        order = sorted(range(3), key=lambda i: -(raw[i] - output[i]))
+        for stage in order[:3000 - sum(output)]:
+            output[stage] += 1
+        return [(v, v) for v in output]
+    # Largest remainder either floors or ceils each normalized share. Allow
+    # for floating-point arithmetic at integer boundaries of the enclosure.
+    return [(math.floor(lo - 1e-8), math.ceil(hi + 1e-8))
+            for lo, hi in policy_proportions(shares, 0, 3000)]
+
+
+def adaptive_policy_replay(controls, by_frame, mode, capacity, frozen):
+    """Recompute weights from producer inputs and clocks, without using prior outputs."""
+    report = {'clock': 'not_applicable', 'healthy_ticks_checked': 0, 'mismatched_ticks': 0,
+              'max_component_interval_width': None}
+    if mode in ('equal', 'static'):
+        return report, []
+    if not controls or 'tick_start_ns' not in controls[0]:
+        report['clock'] = 'unavailable'
+        return report, []
+    exact = 'estimator_ns' in controls[0]
+    report['clock'] = 'exact' if exact else 'bounded'
+    equal = [(1 / 3, 1 / 3)] * 3
+    shares = equal
+    costs, cost_clock = [None] * 3, [None] * 3
+    previous = last = None
+    issues = []
+    for row in controls:
+        epoch = integer(row, 'epoch')
+        begin, entry = integer(row, 'tick_start_ns'), integer(row, 'update_begin_ns')
+        health = row['health']
+        try:
+            now = (integer(row, 'estimator_ns'),) * 2 if exact else (begin, entry)
+        except (ValueError, KeyError):
+            return report, [{'code':'invalid_estimator_clock','epoch':epoch}]
+        if not 0 < begin <= now[0] <= now[1] <= entry:
+            return report, [{'code':'invalid_estimator_clock','epoch':epoch}]
+        if health in ACTIVE_OBSERVATION_HEALTH:
+            frame = by_frame.get((integer(row, 'run_id'), integer(row, 'observed_mono_ns')))
+            if frame is None or now[1] < integer(row, 'observed_mono_ns'):
+                return report, [{'code':'adaptive_policy_input_unavailable','epoch':epoch}]
+            counters = [(integer(frame[i], 'count'), integer(frame[i], 'compute_cpu_ns')) for i in range(3)]
+            if health in ('generation_reset', 'counter_reset'):
+                costs, cost_clock = [None] * 3, [None] * 3
+            elif previous is not None:
+                for i, ((count, cpu), (old_count, old_cpu)) in enumerate(zip(counters, previous)):
+                    if count > old_count:
+                        sample = float(cpu - old_cpu) / float(count - old_count)
+                        if 100 <= sample <= 60_000_000_000:
+                            target = (sample, sample)
+                            costs[i] = target if costs[i] is None else policy_blend(costs[i], target, cost_clock[i], now)
+                            cost_clock[i] = now
+            previous = counters
+        if health != 'healthy':
+            # A rejected snapshot never advances cost history. The smoother
+            # starts over at the actual equal-output publication clock.
+            shares = equal
+            reset = int(row.get('map_publish_begin_ns') or entry)
+            last = (reset, reset)
+            continue
+        if last is None or any(c is None for c in costs):
+            return report, [{'code':'adaptive_policy_cost_unavailable','epoch':epoch}]
+        pressure = [max(0.0, min(1.0, (integer(frame[i], 'queued') + integer(frame[i], 'held'))
+                                 / (max(1, capacity) + 1))) for i in range(3)] + [0.0]
+        multiplier = ([1.0] * 3 if mode == 'cost' else frozen if mode == 'frozen'
+                      else [1.0 + pressure[i] - pressure[i + 1] for i in range(3)])
+        multiplier = [max(0.5, min(2.0, m)) for m in multiplier]
+        scores = [(lo * m, hi * m) for (lo, hi), m in zip(costs, multiplier)]
+        targets = policy_proportions(scores, 0.05, 0.85)
+        shares = [policy_blend(old, target, last, now) for old, target in zip(shares, targets)]
+        last = now
+        bounds = policy_integer_bounds(shares, exact)
+        report['healthy_ticks_checked'] += 1
+        width = max(hi - lo for lo, hi in bounds)
+        report['max_component_interval_width'] = max(width, report['max_component_interval_width'] or 0)
+        actual = weights(row)
+        if any(not lo <= v <= hi for v, (lo, hi) in zip(actual, bounds)):
+            report['mismatched_ticks'] += 1
+            if not issues:
+                issues.append({'code':'adaptive_policy_weight_mismatch','epoch':epoch,
+                               'actual':actual,'expected_component_bounds':bounds})
+    return report, issues
+
+
 def summary(values):
     finite = sorted(float(value) for value in values if value is not None and math.isfinite(float(value)))
     if not finite:
@@ -135,6 +249,25 @@ def summary(values):
         return finite[low]+(finite[high]-finite[low])*(position-low)
     return {'count':len(finite),'min':finite[0],'p50':percentile(.5),
             'p95':percentile(.95),'p99':percentile(.99),'max':finite[-1],'mean':sum(finite)/len(finite)}
+
+
+def controller_accounting(log):
+    lines = [line for line in log.splitlines() if line.startswith('[bpos-controller] ticks=')]
+    if not lines:
+        return None
+    match = re.fullmatch(
+        r'\[bpos-controller\] ticks=(\d+) cpu_ms=(\d+\.\d+) total_update_us=(\d+\.\d+)'
+        r'(?: cpu_ns=(\d+) wall_ns=(\d+))? csv=.+', lines[0])
+    if len(lines) != 1 or not match:
+        raise ValueError('malformed or duplicate final controller accounting')
+    ticks, cpu_ms, update_us, cpu, wall = match.groups()
+    result = {'ticks': int(ticks), 'cpu_ms': float(cpu_ms), 'total_update_us': float(update_us)}
+    if cpu is not None:
+        cpu, wall = int(cpu), int(wall)
+        if not 0 < cpu <= wall or abs(cpu / 1e6 - float(cpu_ms)) > .000501:
+            raise ValueError('inconsistent controller CPU and wall counters')
+        result.update(cpu_ns=cpu, wall_ns=wall, cpu_percent_of_observed_span=100 * cpu / wall)
+    return result
 
 
 def observer_accounting(log):
@@ -276,6 +409,168 @@ def expected_reason(event):
     if any(w<150 or w>2700 for w in vector) or sum(vector)!=3000:
         return 7
     return 0
+
+
+U64_MAX = (1 << 64) - 1
+CPU_CHARGE_FIELDS = ('exec_start_ns', 'exec_stop_ns', 'vtime_before', 'vtime_after')
+
+
+def check_worker_cpu(events, observations, tid_to_stage):
+    """Bracket each independent schedstat or POSIX CPU-clock read for the same TID."""
+    by_tid = defaultdict(list)
+    samples = defaultdict(list)
+    for e in events:
+        by_tid[integer(e, 'tid')].append(e)
+    for row in observations:
+        if 'begin_ns' in row:  # The allocation probe timestamps each POSIX clock read.
+            begin, end = integer(row, 'begin_ns'), integer(row, 'end_ns')
+        else:  # A pipeline observation bounds all live schedstat reads in one frame.
+            if not integer(row, 'healthy') or integer(row, 'worker_state') == 4:
+                continue
+            begin = integer(row, 'time_ns')
+            duration = row.get('observation_duration_ns')
+            end = begin + int(duration) if duration is not None else None
+        samples[integer(row, 'tid')].append((begin, end, integer(row, 'cpu_ns')))
+    workers, issues = {}, []
+    for tid, stage in tid_to_stage.items():
+        trace = sorted(by_tid[tid], key=lambda e: integer(e, 'start_ns'))
+        starts = [int(e.get('read_begin_ns', e['start_ns'])) for e in trace]
+        stops = [integer(e, 'stop_ns') for e in trace]
+        initial = [integer(e, 'exec_start_ns') for e in trace]
+        final = [integer(e, 'exec_stop_ns') for e in trace]
+        tails = [int(e.get('resume_cpu_ns', 0)) for e in trace]
+        service = sum(b-a for a, b in zip(initial, final)) + sum(tails)
+        discontinuities = sum(b+tail != a for b, a, tail in zip(final, initial[1:], tails[1:]))
+        ordered = all(a <= b for a, b in zip(starts, stops)) and all(
+            b <= a for b, a in zip(stops, starts[1:]))
+        compared = unbracketed = outside = 0
+        first_mismatch = None
+        for begin, end, cpu in samples[tid]:
+            if end is None or end < begin or not ordered:
+                unbracketed += 1
+                continue
+            prior = bisect_right(stops, begin)-1
+            following = bisect_left(starts, end)
+            if prior < 0 or following == len(trace):
+                unbracketed += 1
+                continue
+            compared += 1
+            if not final[prior] <= cpu <= initial[following]:
+                outside += 1
+                if first_mismatch is None:
+                    first_mismatch = {'observed_ns': cpu, 'bounds_ns': [final[prior], initial[following]],
+                                      'acquisition_ns': [begin, end]}
+        worker = {'tid': tid, 'stage': stage, 'events': len(trace), 'cpu_service_ns': service,
+                  'resume_cpu_ns': sum(tails), 'compared': compared, 'unbracketed': unbracketed, 'outside_bounds': outside,
+                  'counter_discontinuities': discontinuities, 'intervals_ordered': ordered}
+        workers[tid] = worker
+        if not (ordered and not discontinuities and service > 0 and compared and not outside):
+            issues.append({'code': 'kernel_worker_cpu_unverified', **worker, 'first_mismatch': first_mismatch})
+    if set(tid_to_stage.values()) != set(range(len(STAGES))):
+        issues.append({'code': 'kernel_worker_cpu_coverage_missing'})
+    return workers, issues
+
+
+def check_cpu_charges(events, *, required, bounded_slices=False, require_resume=False,
+                      observations=None, tid_to_stage=None):
+    available = bool(events) and any(name in events[0] for name in CPU_CHARGE_FIELDS)
+    summary = {'available': available, 'verified': False, 'events_checked': 0,
+               'vtime_return_checks': 0, 'vtime_regressions': 0,
+               'cpu_service_ns': 0, 'resume_cpu_ns': 0, 'resume_adjustments': 0, 'partial_slice_comparisons': 0,
+               'partial_slice_differences': 0}
+    if not available:
+        return summary, [{'code': 'missing_kernel_cpu_charge'}] if required else []
+
+    issues = []
+    continued = {}
+    last_interval = {}
+    resume_fields = ('resume_cpu_ns', 'resume_vtime_before')
+    check_resume = require_resume or any(k in events[0] for k in resume_fields)
+    for event in events:
+        try:
+            start, stop, before, after = (int(event[key]) for key in CPU_CHARGE_FIELDS)
+            weight = int(event['effective_weight'])
+            if not (0 <= start <= stop <= U64_MAX and 0 <= before <= U64_MAX
+                    and 0 <= after <= U64_MAX and 150 <= weight <= 2700):
+                raise ValueError
+            if check_resume:
+                tail, base = (int(event[key]) for key in resume_fields)
+                runnable = int(event['runnable'])
+                if not (0 <= tail <= U64_MAX and 0 <= base <= U64_MAX and runnable in (0, 1)):
+                    raise ValueError
+        except (KeyError, TypeError, ValueError):
+            issues.append({'code': 'invalid_kernel_cpu_charge', 'tid': event.get('tid')})
+            continue
+        ran = stop - start
+        tid = event['tid']
+        previous = last_interval.get(tid)
+        if check_resume:
+            previous_stop, previous_weight, blocked = previous[:3] if previous else (start, weight, False)
+            if (tail != start - previous_stop or (tail and not blocked)
+                    or before != (base + tail * 1000 // previous_weight) & U64_MAX):
+                issues.append({'code': 'kernel_resume_charge_mismatch', 'tid': tid, 'resume_cpu_ns': tail,
+                               'exec_gap_ns': start-previous_stop, 'previous_weight': previous_weight})
+            summary['resume_cpu_ns'] += tail
+            summary['resume_adjustments'] += int(tail > 0)
+        # Each worker stays enrolled throughout the probe or pipeline run. A new
+        # enqueue may clamp its entry vtime forwards. Linux orders vtimes modulo u64.
+        if previous is not None and tid not in continued:
+            entry = base if check_resume else before
+            summary['vtime_return_checks'] += 1
+            if ((entry - previous[3]) & U64_MAX) >= (1 << 63):
+                summary['vtime_regressions'] += 1
+                issues.append({'code': 'kernel_vtime_regressed_on_return', 'tid': tid,
+                               'previous_vtime_after': previous[3], 'entry_vtime': entry})
+        last_interval[tid] = (stop, weight, check_resume and runnable == 0, after)
+        if tid in continued:
+            previous = continued.pop(tid)
+            if ((start, before, int(event['cpu'])) != previous[:3]
+                    or int(event['read_begin_ns']) < previous[3]):
+                issues.append({'code': 'kernel_renewal_discontinuity', 'tid': tid})
+        if str(event.get('renewed')) == '1':
+            continued[tid] = (stop, after, int(event['cpu']), int(event['stop_ns']))
+        expected = (before + ran * 1000 // weight) & U64_MAX
+        if after != expected:
+            issues.append({'code': 'kernel_vtime_charge_mismatch', 'tid': event['tid'],
+                           'exec_start_ns': start, 'exec_stop_ns': stop,
+                           'vtime_after': after, 'expected_vtime_after': expected})
+        summary['events_checked'] += 1
+        summary['cpu_service_ns'] += ran
+        grant, left = int(event['slice_ns']), int(event['remaining_slice_ns'])
+        if bounded_slices and not (0 <= left <= 1_000_000 and 0 <= grant <= 1_000_000):
+            issues.append({'code': 'kernel_slice_exceeds_bound', 'tid': event['tid'],
+                           'slice_ns': grant, 'remaining_slice_ns': left})
+        if 0 < left < grant < U64_MAX:
+            # Linux can replenish a slice while the same task keeps running.
+            # The endpoint decrement is a cross-check, not an execution clock.
+            summary['partial_slice_comparisons'] += 1
+            summary['partial_slice_differences'] += int(ran != grant - left)
+    summary['cpu_service_ns'] += summary['resume_cpu_ns']
+    if summary['cpu_service_ns'] == 0:
+        issues.append({'code': 'no_kernel_cpu_service'})
+    if continued:
+        issues.append({'code': 'kernel_renewal_without_following_interval', 'tids': list(continued)})
+    if observations is not None and summary['events_checked'] == len(events):
+        summary['workers'], worker_issues = check_worker_cpu(events, observations, tid_to_stage)
+        issues.extend(worker_issues)
+    summary['verified'] = not issues
+    return summary, issues
+
+
+def kernel_trace_counts(log, events, require_renewals=False):
+    keys = ('enqueue','running','dispatch','moved','stopping','event_drops','storage_failures','bypass_running','renewals')
+    pattern = (r'enqueue_callbacks=(\d+) running_callbacks=(\d+) dispatch_callbacks=(\d+) moved=(\d+) '
+               r'stopping_callbacks=(\d+) event_drops=(\d+) storage_failures=(\d+) bypass_running=(\d+)'
+               r'(?: renewals=(\d+))?$')
+    matches = re.findall(pattern, log, re.MULTILINE)
+    counts = {k:int(v) for k,v in zip(keys, matches[-1]) if v} if matches else {}
+    renewed = sum(str(e.get('renewed')) == '1' for e in events)
+    marked = 'renewals' in counts
+    valid = (bool(counts) and (marked or not require_renewals)
+             and all(('renewed' in e) == marked and (not marked or str(e['renewed']) in ('0','1'))
+                     and (str(e.get('renewed')) != '1' or str(e['runnable']) == '1') for e in events)
+             and counts.get('renewals', 0) == renewed and counts['stopping'] == len(events)-renewed)
+    return counts, valid
 
 
 def check_kernel(events, publications, tid_to_stage, worker_cpu):
@@ -647,8 +942,20 @@ def analyze_run(run):
     inputs=['verification.json','manifest.csv','requests.arrivals.csv','requests.completions.csv','weights.csv','requests.observations.csv','controller.log','benchmark.log','state.jsonl']
     controls=read_rows(run/'weights.csv');observations=read_rows(run/'requests.observations.csv')
     arrivals=read_rows(run/'requests.arrivals.csv')
+    current_measurements = receipt.get('measurement_revision', 1) >= 2
+    bounded_dispatch = receipt.get('measurement_revision', 1) >= 3
     completion=analyze(run/'manifest.csv',run/'requests.arrivals.csv',run/'requests.completions.csv',
-                       observation_end_ns=receipt.get('observation_end_ns'),expected_manifest_sha256=receipt.get('manifest_sha256'))
+                       observation_end_ns=receipt.get('observation_end_ns'),expected_manifest_sha256=receipt.get('manifest_sha256'),
+                       require_admissions=current_measurements, require_completion_evidence=True)
+    if not bounded_dispatch:
+        # The older checkpoints have a frozen hash set. Verify the additional
+        # evidence on replay while retaining their original receipt shape.
+        for key in ('requests','observations'):
+            completion.get('input_sha256', {}).pop(key, None)
+    if bounded_dispatch and (run/'requests.csv').is_file():
+        inputs.append('requests.csv')
+    if (run/'requests.admissions.csv').exists():
+        inputs.append('requests.admissions.csv')
     if completion['status']!='complete':issues.append({'code':'trace_not_complete','status':completion['status']})
     if receipt.get('error') is not None or not receipt.get('cleanup_passed'):issues.append({'code':'run_or_cleanup_failed'})
     if (receipt.get('benchmark_exit')!=0 or receipt.get('controller_exit')!=0 or
@@ -746,17 +1053,30 @@ def analyze_run(run):
     frozen_actual=[float(x) for x in frozen_match.group(1).split(',')] if frozen_match else None
     frozen_expected=[float(x) for x in config.get('frozen','1,1,1.5').split(',')]
     if mode=='frozen' and frozen_actual!=frozen_expected:issues.append({'code':'frozen_configuration_mismatch'})
+    replay, replay_issues = adaptive_policy_replay(controls, by_frame, mode, int(config['capacity']), frozen_expected)
+    issues.extend(replay_issues)
+    if current_measurements and replay['clock'] not in ('exact', 'not_applicable'):
+        issues.append({'code':'required_estimator_clock_missing'})
+    if replay['clock'] == 'bounded':
+        limitations.append('Legacy estimator timestamps are bounded by tick start and backend entry. Weight replay checks integer enclosures.')
+    elif replay['clock'] == 'unavailable':
+        limitations.append('Adaptive weight replay requires a recorded estimator clock or a bracket from tick start to backend entry.')
     static_match=re.search(r'static=\[([^\]]+)\]',controller_log)
     if mode=='static' and (not static_match or tuple(int(x) for x in static_match.group(1).split(','))!=static):
         issues.append({'code':'static_configuration_mismatch'})
     healthy = [row for row in controls if row['health'] == 'healthy']
-    events=[];counts={};kernel_verified=False
+    events=[];counts={};kernel_verified=False;cpu_charge=None
     if (run/'kernel.csv').exists():
         inputs+=['kernel.csv','loader.log'];events=read_rows(run/'kernel.csv')
         issues.extend(check_kernel(events,controls,tid_to_stage,int(config['worker_cpu'])))
-        matches=re.findall(r'enqueue_callbacks=(\d+) running_callbacks=(\d+) dispatch_callbacks=(\d+) moved=(\d+) stopping_callbacks=(\d+) event_drops=(\d+) storage_failures=(\d+) bypass_running=(\d+)',(run/'loader.log').read_text())
-        counts=dict(zip(['enqueue','running','dispatch','moved','stopping','event_drops','storage_failures','bypass_running'],map(int,matches[-1]))) if matches else {}
-        if counts.get('event_drops')!=0 or counts.get('storage_failures')!=0 or counts.get('stopping')!=len(events):issues.append({'code':'incomplete_kernel_diagnostics','counters':counts,'events':len(events)})
+        cpu_charge, charge_issues = check_cpu_charges(events, required=current_measurements,
+            bounded_slices=bounded_dispatch, require_resume=receipt.get('measurement_revision', 1) >= 5,
+            observations=observations, tid_to_stage=tid_to_stage)
+        issues.extend(charge_issues)
+        if not cpu_charge['available']:
+            limitations.append('This trace lacks per-task execution and virtual-time counters for verifying CPU charges.')
+        counts, complete = kernel_trace_counts((run/'loader.log').read_text(), events, receipt.get('measurement_revision', 1) >= 4)
+        if counts.get('event_drops')!=0 or counts.get('storage_failures')!=0 or not complete:issues.append({'code':'incomplete_kernel_diagnostics','counters':counts,'events':len(events)})
         healthy_epochs = {integer(row, 'epoch') for row in healthy}
         consumed_stages = {integer(event, 'stage') for event in events
                            if integer(event, 'reason') == 0 and integer(event, 'epoch') in healthy_epochs}
@@ -796,9 +1116,16 @@ def analyze_run(run):
                                       'observed_ns':integer(row,'observed_ns'),'arrival_ns':integer(original,'intended_ns'),
                                       'lag_ms':(integer(row,'observed_ns')-integer(original,'intended_ns'))/1e6})
     if not healthy:issues.append({'code':'healthy_controller_coverage_missing'})
-    cpu_match=re.findall(r'ticks=(\d+) cpu_ms=([0-9.]+) total_update_us=([0-9.]+)',controller_log)
-    controller_cpu={'ticks':int(cpu_match[-1][0]),'cpu_ms':float(cpu_match[-1][1]),'total_update_us':float(cpu_match[-1][2])} if cpu_match else None
+    controller_cpu=controller_accounting(controller_log)
     if controller_cpu is None:issues.append({'code':'controller_final_accounting_missing'})
+    elif current_measurements and 'wall_ns' not in controller_cpu:
+        issues.append({'code':'controller_accounting_span_missing'})
+    elif controls and 'wall_ns' in controller_cpu:
+        first_tick = controller_tick_ns(controls[0])
+        if (controller_cpu['cpu_ns'] < integer(controls[-1], 'controller_cpu_ns')
+                or first_tick is not None and
+                controller_cpu['wall_ns'] < integer(controls[-1], 'update_end_ns') - first_tick):
+            issues.append({'code':'controller_accounting_shorter_than_recorded_ticks'})
     if not controls or controls[-1]['health']!='terminal' or sum(row['health']=='terminal' for row in controls)!=1:
         issues.append({'code':'terminal_health_missing'})
     cleanup=re.findall(r'backend=(\w+) cleanup=ok epoch=(\d+)',controller_log)
@@ -809,8 +1136,9 @@ def analyze_run(run):
     passed=not issues
     # Keep correctness separate from completeness of optional diagnostics.
     return {'schema':'bpos-integration-analysis-v1','passed':passed,
-            'analysis_revision':'verified-controller-startup-qualification-v9',
-            'full_integration_verified':passed and runtime_policy and worker_identity and terminal_ack and delay_verified and (mode in ('linux','nice') or kernel_verified),
+            'analysis_revision':'per-worker-cpu-and-vtime-continuity-v13',
+            'full_integration_verified':passed and replay['clock'] != 'unavailable' and runtime_policy and worker_identity and terminal_ack and delay_verified and (mode in ('linux','nice') or kernel_verified),
+            'adaptive_policy_replay':replay,
             'mode':mode,'issues':issues,'limitations':limitations,
             'input_sha256':{name:hashlib.sha256((run/name).read_bytes()).hexdigest() for name in inputs},
             'manifest_sha256':receipt.get('manifest_sha256'),'completion':completion,
@@ -824,6 +1152,7 @@ def analyze_run(run):
             'frozen_semantics':'Configured queue multipliers stay constant; service-cost estimation and weight smoothing still adapt.' if mode=='frozen' else None,
             'runtime_worker_policy_recorded':runtime_policy,'runtime_worker_identity_recorded':worker_identity,
             'terminal_acknowledgment_required_and_completed':terminal_ack,'kernel_consumption_recorded':kernel_verified,
+            'kernel_cpu_charge':cpu_charge,
             'kernel_event_count':len(events),'kernel_counters':counts,'kernel_fallback_reasons':dict(Counter(integer(e,'reason') for e in events)),
             'observer':observer,'stage_transitions':stage_transitions,
             'service':service_diagnostics(arrivals,observations,controls,events,end),

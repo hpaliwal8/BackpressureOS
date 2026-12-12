@@ -1,0 +1,100 @@
+Ubuntu 7.0.0-44.44 kernel/sched/ext.c
+Whole source SHA-256 d7532f2c9b47b4458dfcb852a3a1b657b74d0c81f179385cb256b8b06d1c352b
+  985 }
+  986 
+  987 static void refill_task_slice_dfl(struct scx_sched *sch, struct task_struct *p)
+  988 {
+  989 	p->scx.slice = READ_ONCE(scx_slice_dfl);
+  990 	__scx_add_event(sch, SCX_EV_REFILL_SLICE_DFL, 1);
+  991 }
+  992 
+
+ 2220 		 * scheduler wants to handle this explicitly, it should
+ 2221 		 * implement ->cpu_release().
+ 2222 		 *
+ 2223 		 * See scx_disable_workfn() for the explanation on the bypassing
+ 2224 		 * test.
+ 2225 		 */
+ 2226 		if (prev_on_rq && prev->scx.slice && !scx_rq_bypassing(rq)) {
+ 2227 			rq->scx.flags |= SCX_RQ_BAL_KEEP;
+ 2228 			goto has_tasks;
+ 2229 		}
+ 2230 	}
+ 2231 
+
+ 2266 		dspc->nr_tasks = 0;
+ 2267 
+ 2268 		SCX_CALL_OP(sch, SCX_KF_DISPATCH, dispatch, rq,
+ 2269 			    cpu_of(rq), prev_on_scx ? prev : NULL);
+ 2270 
+ 2271 		flush_dispatch_buf(sch, rq);
+ 2272 
+ 2273 		if (prev_on_rq && prev->scx.slice) {
+ 2274 			rq->scx.flags |= SCX_RQ_BAL_KEEP;
+ 2275 			goto has_tasks;
+ 2276 		}
+ 2277 		if (rq->scx.local_dsq.nr)
+ 2278 			goto has_tasks;
+ 2279 		if (consume_global_dsq(sch, rq))
+ 2280 			goto has_tasks;
+
+ 2297 no_tasks:
+ 2298 	/*
+ 2299 	 * Didn't find another task to run. Keep running @prev unless
+ 2300 	 * %SCX_OPS_ENQ_LAST is in effect.
+ 2301 	 */
+ 2302 	if (prev_on_rq &&
+ 2303 	    (!(sch->ops.flags & SCX_OPS_ENQ_LAST) || scx_rq_bypassing(rq))) {
+ 2304 		rq->scx.flags |= SCX_RQ_BAL_KEEP;
+ 2305 		__scx_add_event(sch, SCX_EV_DISPATCH_KEEP_LAST, 1);
+ 2306 		goto has_tasks;
+ 2307 	}
+ 2308 	rq->scx.flags &= ~SCX_RQ_IN_BALANCE;
+
+ 2464 
+ 2465 	/* see dequeue_task_scx() on why we skip when !QUEUED */
+ 2466 	if (SCX_HAS_OP(sch, stopping) && (p->scx.flags & SCX_TASK_QUEUED))
+ 2467 		SCX_CALL_OP_TASK(sch, SCX_KF_REST, stopping, rq, p, true);
+ 2468 
+ 2469 	if (p->scx.flags & SCX_TASK_QUEUED) {
+ 2470 		set_task_runnable(rq, p);
+ 2471 
+ 2472 		/*
+ 2473 		 * If @p has slice left and is being put, @p is getting
+ 2474 		 * preempted by a higher priority scheduler class or core-sched
+ 2475 		 * forcing a different task. Leave it at the head of the local
+ 2476 		 * DSQ.
+ 2477 		 */
+
+ 2489 		 * Core scheduling can force this CPU idle while @p stays
+ 2490 		 * runnable. @p's cookie then won't match the core's, so skip
+ 2491 		 * the warning in that case.
+ 2492 		 */
+ 2493 		if (next && sched_class_above(&ext_sched_class, next->sched_class)) {
+ 2494 			WARN_ON_ONCE(sched_cpu_cookie_match(rq, p) &&
+ 2495 				     !(sch->ops.flags & SCX_OPS_ENQ_LAST));
+ 2496 			do_enqueue_task(rq, p, SCX_ENQ_LAST, -1);
+ 2497 
+ 2498 			/*
+ 2499 			 * A task put on the local DSQ runs, as anywhere else.
+ 2500 			 * Here the insert can't reschedule on its own: the pick
+ 2501 			 * has settled on @next and @p is still curr, so
+ 2502 			 * resched_curr() would flag @p and __schedule() clears
+ 2503 			 * that right after the pick. Flag @next instead.
+ 2504 			 */
+
+ 2624 	}
+ 2625 
+ 2626 	/*
+ 2627 	 * If balance_one() is telling us to keep running @prev, replenish slice
+ 2628 	 * if necessary and keep running @prev. Otherwise, pop the first one
+ 2629 	 * from the local DSQ.
+ 2630 	 */
+ 2631 	if (keep_prev) {
+ 2632 		p = prev;
+ 2633 		if (!p->scx.slice)
+ 2634 			refill_task_slice_dfl(rcu_dereference_sched(scx_root), p);
+ 2635 	} else {
+ 2636 		p = first_local_task(rq);
+ 2637 		if (!p)
+

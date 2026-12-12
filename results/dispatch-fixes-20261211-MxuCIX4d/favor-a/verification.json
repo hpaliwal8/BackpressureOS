@@ -1,0 +1,100 @@
+{
+  "passed": true,
+  "mode": "static",
+  "error": null,
+  "commands": [
+    [
+      "/home/vboxuser/BackpressureOS/crates/bpos-loader/target/release/bpos-loader",
+      "/home/vboxuser/BackpressureOS/bpf/build/scx_bpos.bpf.o",
+      "--events",
+      "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/favor-a/kernel.csv"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-controller",
+      "--telemetry",
+      "/dev/shm/bpos-5fx0bg66/telemetry",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/favor-a/weights.csv",
+      "--mode",
+      "static",
+      "--backend",
+      "bpos",
+      "--control-cpu",
+      "0",
+      "--interval-ms",
+      "20",
+      "--observation-ttl-ms",
+      "250",
+      "--max-seconds",
+      "65",
+      "--static",
+      "2000,500,500",
+      "--frozen",
+      "1,1,1.5"
+    ],
+    [
+      "/home/vboxuser/BackpressureOS/target/release/bpos-benchmark",
+      "--manifest",
+      "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/favor-a/manifest.csv",
+      "--csv",
+      "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/favor-a/requests.csv",
+      "--telemetry",
+      "/dev/shm/bpos-5fx0bg66/telemetry",
+      "--capacity",
+      "8",
+      "--worker-cpus",
+      "1",
+      "--generator-cpu",
+      "0",
+      "--delay-ms",
+      "1500",
+      "--require-controller",
+      "--sched-ext"
+    ]
+  ],
+  "measurement_revision": 2,
+  "started_utc": "2026-12-11T04:05:32Z",
+  "before": {
+    "state": "disabled",
+    "ops": null
+  },
+  "schedstats_before": "0",
+  "proc_stat_before": "cpu  1486904 35248 152325 17466165 22854 0 96361 0 0 0\ncpu0 58896 31 52461 3067619 4357 0 85956 0 0 0\ncpu1 1291682 33049 28523 1850606 2720 0 1747 0 0 0\ncpu2 31279 111 17970 3097574 4178 0 3669 0 0 0\ncpu3 31904 0 18289 3152330 4497 0 3330 0 0 0\ncpu4 43031 76 18116 3141862 4493 0 1016 0 0 0\ncpu5 30110 1979 16963 3156171 2606 0 640 0 0 0\nintr 86726735 0 527827 18127574 0 0 0 120841 0 0 0 66657813 0 0 683308 658 0 0 608714 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 56428481\nbtime 1796929623\nprocesses 90513\nprocs_running 2\nprocs_blocked 0\nsoftirq 42083839 6 32466228 2349 914351 8082 0 7896 6374274 0 2310653\n",
+  "manifest_sha256": "d936bc27990cbc5175f36689e616ed952224e04cbfe60267be44279d4e8b52f3",
+  "configuration": {
+    "manifest": "/home/vboxuser/BackpressureOS/results/scheduling-audit-20261211-M77vnr5v/two-workers.csv",
+    "output": "/home/vboxuser/BackpressureOS/results/dispatch-fixes-20261211-MxuCIX4d/favor-a",
+    "mode": "static",
+    "capacity": 8,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "timeout": 60,
+    "static": "2000,500,500",
+    "frozen": "1,1,1.5",
+    "diagnostics": true,
+    "observer_read_under_lock": false,
+    "profile_bpf": false,
+    "kill_controller_after_ms": 0
+  },
+  "schedstats_during": "0",
+  "observation_end_ns": 32324087688067,
+  "during": {
+    "state": "enabled",
+    "ops": "bpos"
+  },
+  "cleanup_errors": [],
+  "forced_benchmark_kill": false,
+  "benchmark_exit": 0,
+  "forced_controller_kill": false,
+  "controller_exit": 0,
+  "forced_loader_kill": false,
+  "loader_exit": 0,
+  "schedstats_after": "0",
+  "after": {
+    "state": "disabled",
+    "ops": null
+  },
+  "proc_stat_after": "cpu  1487967 35248 152447 17473917 22858 0 96490 0 0 0\ncpu0 58921 31 52489 3069039 4357 0 86081 0 0 0\ncpu1 1292618 33049 28528 1851167 2721 0 1748 0 0 0\ncpu2 31308 111 17989 3098999 4181 0 3669 0 0 0\ncpu3 31917 0 18305 3153800 4497 0 3333 0 0 0\ncpu4 43074 76 18139 3143293 4494 0 1016 0 0 0\ncpu5 30127 1979 16996 3157617 2606 0 641 0 0 0\nintr 86782015 0 527915 18140339 0 0 0 124555 0 0 0 66696056 0 0 683527 658 0 0 608965 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nctxt 56461767\nbtime 1796929623\nprocesses 90612\nprocs_running 1\nprocs_blocked 0\nsoftirq 42110661 6 32481631 2355 914654 8082 0 7896 6382939 0 2313098\n",
+  "remaining_pins": [],
+  "cleanup_passed": true
+}

@@ -6,9 +6,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from analyze_integration import (analyze_run, check_controls, check_kernel, corroborated_nice_exit, cpu_at,
-                                 frames_from_rows, observer_accounting, read_rows, startup_qualification_issues,
+from analyze_integration import (adaptive_policy_replay, analyze_run, check_controls, check_kernel,
+                                 corroborated_nice_exit, cpu_at, frames_from_rows, nice_for_weight,
+                                 observer_accounting, read_rows, startup_qualification_issues,
                                  summarize_observations)
+from analyze_pipeline import FINAL_FIELDS, verify_metric_input_hashes
 
 MS = 1_000_000
 STAGES = ('a', 'b', 'c')
@@ -57,6 +59,27 @@ def event(publication, stage=0):
     return {key:str(value) for key,value in row.items()}
 
 
+def fixture_control(epoch, health, mode, timestamp):
+    row = control(epoch, health, mode, timestamp)
+    # Healthy producer costs are 1, 2, 3 ms. All held counts are one,
+    # so only stage C receives the 1 + 1/9 downstream pressure multiplier.
+    decisions = {'cost': [(633,1000,1367),(575,1000,1425)],
+                 'frozen': [(559,853,1588),(490,830,1680)],
+                 'full': [(613,961,1426),(553,955,1492)]}
+    row.update(estimator_ns=row['time_ns'], tick_start_ns=row['time_ns'],
+               map_publish_begin_ns=row['update_begin_ns'] if row['backend']=='bpos' else '',
+               map_publish_end_ns=row['update_end_ns'] if row['backend']=='bpos' else '')
+    if health == 'healthy' and mode not in ('equal','static'):
+        output = decisions.get(mode, decisions['full'])[epoch-2]
+        for letter, value in zip(STAGES, output):
+            row['weight_'+letter] = str(value)
+            if row['backend'] == 'bpos':
+                row['published_'+letter] = str(value)
+            if mode == 'nice':
+                row['actual_nice_'+letter] = row['requested_nice_'+letter] = str(nice_for_weight(value))
+    return row
+
+
 def fixture(directory, mode='full'):
     """One finite two-phase replay with current observer and acknowledgment schema."""
     path = Path(directory)
@@ -66,7 +89,10 @@ def fixture(directory, mode='full'):
     arrivals = [{**row,'intended_ns':1000*MS+row['offset_ns']} for row in manifest]
     arrivals = [{key:row[key] for key in ('id','phase','intended_ns','iterations_a','iterations_b','iterations_c')} for row in arrivals]
     write_csv(path/'requests.arrivals.csv',arrivals)
-    write_csv(path/'requests.completions.csv',[{'id':0,'finished_ns':1500*MS},{'id':1,'finished_ns':2500*MS}])
+    completions = [{'id':0,'finished_ns':1100*MS},{'id':1,'finished_ns':2100*MS}]
+    write_csv(path/'requests.completions.csv',completions)
+    final = [a | c | {'latency_ms':100} for a,c in zip(arrivals, completions)]
+    write_csv(path/'requests.csv',[{k:r[k] for k in FINAL_FIELDS} for r in final])
     observations = []
     times = [900,1100,2100,2600]
     for index,timestamp in enumerate(times):
@@ -74,13 +100,14 @@ def fixture(directory, mode='full'):
             observations.append(dict(time_ns=timestamp*MS,run_id=88,healthy=1,done=int(index==3),
                 stage=stage,queued=0,held=int(index in (1,2)),worker_state=4 if index==3 else 1 if index==0 else 2,
                 os_state=88 if index==3 else 82,tid=410+stage,cpu_ns=(index+1)*10*MS,
-                runnable_delay_ns=index*MS,count=min(index,2),compute_cpu_ns=min(index,2)*MS,
-                phase=int(index>=2),last_sample_ns=timestamp*MS if index else 0,
+                runnable_delay_ns=index*MS,count=min(index,2),compute_cpu_ns=min(index,2)*(stage+1)*MS,
+                phase=int(index>=2),last_sample_ns=(times[min(index,2)] if stage==2 else timestamp)*MS if index else 0,
                 observation_duration_ns=10000,runtime_policy=0 if mode in ('linux','nice') else 7,
                 actual_cpu=1,start_ticks=100+stage))
     write_csv(path/'requests.observations.csv',observations)
-    controls = [control(index+1,health,mode,timestamp*MS) for index,(health,timestamp) in
+    controls = [fixture_control(index+1,health,mode,timestamp*MS) for index,(health,timestamp) in
                 enumerate(zip(('generation_reset','healthy','healthy','terminal'),times))]
+    controls[-1]['sample_age_c_ms'] = '501'
     write_csv(path/'weights.csv',controls)
     for stage in range(3):
         write_csv(path/f'requests.stage-{stage}.csv',[
@@ -127,6 +154,16 @@ def nice_exit_fixture():
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_final_controller_counters_enclose_the_ticks(self):
+        for cpu, wall in ((30_000, 2_000_000_000), (50_000, 1_000_000)):
+            with self.subTest(cpu=cpu, wall=wall), tempfile.TemporaryDirectory() as directory:
+                path = fixture(directory)
+                log = path/'controller.log'
+                log.write_text(log.read_text().replace('cpu_ms=0.050', f'cpu_ms={cpu/1e6:.3f}')
+                               .replace(' csv=', f' cpu_ns={cpu} wall_ns={wall} csv='))
+                self.assertIn('controller_accounting_shorter_than_recorded_ticks',
+                              [issue['code'] for issue in analyze_run(path)['issues']])
+
     def test_reported_health_requires_mode_specific_stage_evidence(self):
         def short_samples(rows):
             for row in rows:
@@ -200,16 +237,153 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(result['full_integration_verified'])
         self.assertIn(code,[issue['code'] for issue in result['issues']])
 
+    def test_completion_evidence_required_before_scoring(self):
+        for fault in ('journal', 'journal_and_table', 'missing_table', 'terminal_count',
+                      'missing_terminal', 'different_work'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                path = fixture(directory)
+                table = path/'requests.csv'
+                observations = path/'requests.observations.csv'
+                if fault in ('journal', 'journal_and_table'):
+                    files = [path/'requests.completions.csv']
+                    if fault == 'journal_and_table':
+                        files.append(table)
+                    for file in files:
+                        rows = read_rows(file)
+                        rows[1]['finished_ns'] = str(2110*MS)
+                        if file == table:
+                            rows[1]['latency_ms'] = '110'
+                        write_csv(file, rows)
+                elif fault == 'missing_table':
+                    table.unlink()
+                elif fault == 'different_work':
+                    rows = read_rows(table)
+                    rows[1]['iterations_b'] = '900'
+                    write_csv(table, rows)
+                else:
+                    rows = read_rows(observations)
+                    if fault == 'missing_terminal':
+                        rows = rows[:-3]
+                    else:
+                        rows[-3]['count'] = '1'
+                    write_csv(observations, rows)
+                result = analyze_run(path)
+                self.assert_issue(result, 'trace_not_complete')
+                self.assertIsNone(result['completion']['primary'])
+                self.assertIsNone(result['completion']['secondary'])
+                code = ('missing_terminal_completion_observation' if fault == 'missing_terminal'
+                        else 'invalid_completion_evidence')
+                self.assertIn(code, [issue['code'] for issue in result['completion']['issues']])
+                if fault == 'journal_and_table':
+                    self.assertIn('stage C counter', result['completion']['issues'][0]['detail'])
+
+    def test_revision_three_freezes_all_score_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = fixture(directory, 'linux')
+            receipt = json.loads((path/'verification.json').read_text()) | {'measurement_revision':3}
+            (path/'verification.json').write_text(json.dumps(receipt))
+            write_csv(path/'requests.admissions.csv',
+                      [dict(id=i, attempted_ns=t*MS, admitted_ns=t*MS) for i,t in enumerate((1000,2000))])
+            log = path/'controller.log'
+            log.write_text(log.read_text().replace(' csv=', ' cpu_ns=50000 wall_ns=2000000000 csv='))
+            report = analyze_run(path)
+            self.assertTrue(report['passed'], report['issues'])
+            hashes = report['completion']['input_sha256']
+            def digest(file):
+                return hashlib.sha256(file.read_bytes()).hexdigest()
+            verify_metric_input_hashes(path, receipt, hashes, digest)
+            for key, name in [('requests', 'requests.csv'), ('observations', 'requests.observations.csv')]:
+                self.assertEqual(hashes[key], report['input_sha256'][name])
+                with self.assertRaisesRegex(ValueError, 'incorrect set'):
+                    verify_metric_input_hashes(path, receipt, {k:v for k,v in hashes.items() if k != key}, digest)
+
     def test_all_seven_modes_verify_current_evidence(self):
         for mode in ('linux','equal','static','cost','frozen','full','nice'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 result = analyze_run(fixture(directory,mode))
                 self.assertTrue(result['passed'],result['issues'])
                 self.assertTrue(result['full_integration_verified'],result['limitations'])
+                replay = result['adaptive_policy_replay']
+                if mode not in ('equal', 'static'):
+                    self.assertEqual((replay['clock'], replay['healthy_ticks_checked'],
+                                      replay['max_component_interval_width']), ('exact', 2, 0))
                 self.assertTrue(result['observer']['positive_runnable_delay_observed_each_stage'])
                 self.assertEqual(result['observer']['sched_schedstats_setting'],'0')
                 self.assertIn('p95',result['backend_update_us'])
                 self.assertEqual(result['controller_tick_gap_ms']['count'],3)
+
+    def test_constant_full_policy_is_rejected_even_if_the_kernel_reports_the_same_weights(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = fixture(directory)
+            for name, fields in [('weights.csv', [prefix + s for s in STAGES for prefix in ('weight_', 'published_')]),
+                                 ('kernel.csv', ['w_a','w_b','w_c','effective_weight'])]:
+                rows = read_rows(path/name)
+                for row in rows:
+                    row.update(dict.fromkeys(fields, '1000'))
+                write_csv(path/name, rows)
+            for clock in ('exact', 'bounded'):
+                with self.subTest(clock=clock):
+                    result = analyze_run(path)
+                    self.assertEqual([i['code'] for i in result['issues']], ['adaptive_policy_weight_mismatch'])
+                    self.assertFalse(result['full_integration_verified'])
+                    self.assertEqual(result['adaptive_policy_replay']['clock'], clock)
+                    self.assertEqual(result['adaptive_policy_replay']['mismatched_ticks'], 2)
+                if clock == 'exact':
+                    rows = read_rows(path/'weights.csv')
+                    for row in rows:
+                        del row['estimator_ns']
+                    write_csv(path/'weights.csv', rows)
+
+    def test_exact_estimator_clock_and_one_unit_quantization_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = fixture(directory, 'cost')
+            controls = read_rows(path/'weights.csv')
+            frames = {(run, time): frame for run, time, frame in
+                      frames_from_rows(read_rows(path/'requests.observations.csv'))}
+            def replay(rows):
+                return adaptive_policy_replay(rows, frames, 'cost', 8, [1, 1, 1.5])
+
+            controls[1].update(weight_a='634', weight_b='999')
+            report, issues = replay(controls)
+            self.assertEqual(report['mismatched_ticks'], 1)
+            self.assertEqual(issues[0]['expected_component_bounds'], [(633,633),(1000,1000),(1367,1367)])
+            controls[1]['estimator_ns'] = str(int(controls[1]['update_begin_ns']) + 1)
+            self.assertEqual(replay(controls)[1][0]['code'], 'invalid_estimator_clock')
+            for row in controls:
+                del row['tick_start_ns'], row['estimator_ns']
+            self.assertEqual(replay(controls)[0]['clock'], 'unavailable')
+
+    def test_cold_start_costs_survive_rejected_snapshot_and_equal_publication(self):
+        frames, controls = {}, []
+        def tick(ms, health, counts, cpus, output, published_ms=None):
+            now = ms * MS
+            frames[1,now] = [dict(count=n,compute_cpu_ns=c*MS,queued=0,held=0)
+                             for n,c in zip(counts,cpus)]
+            controls.append(dict(epoch=len(controls)+1, run_id=1, health=health, observed_mono_ns=now,
+                                 tick_start_ns=now-100, estimator_ns=now, update_begin_ns=now,
+                                 map_publish_begin_ns=(published_ms or ms)*MS,
+                                 **dict(zip(('weight_a','weight_b','weight_c'),output))))
+
+        equal = [1000]*3
+        tick(10, 'generation_reset', [0,0,0], [0,0,0], equal)
+        tick(20, 'cold_start', [1,1,0], [2,3,0], equal)
+        tick(70, 'observation_expired', [1,1,1], [2,3,9], equal, published_ms=100)
+        tick(120, 'healthy', [1,1,1], [2,3,4], [949,1000,1051])
+        tick(140, 'healthy', [2,1,1], [6,3,4], [955,979,1066])
+        report, issues = adaptive_policy_replay(controls, frames, 'cost', 8, [1,1,1])
+        self.assertEqual(issues, [])
+        self.assertEqual(report['healthy_ticks_checked'], 2)
+
+    def test_removing_exact_clock_from_new_receipt_fails_integration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = fixture(directory)
+            receipt = json.loads((path/'verification.json').read_text())
+            (path/'verification.json').write_text(json.dumps({**receipt, 'measurement_revision':2}))
+            controls = read_rows(path/'weights.csv')
+            for row in controls:
+                del row['estimator_ns']
+            write_csv(path/'weights.csv', controls)
+            self.assert_issue(analyze_run(path), 'required_estimator_clock_missing')
 
     def test_static_qualified_weights_and_equal_startup(self):
         rows = [control(1,'generation_reset'),control(2,timestamp=1200*MS),control(3,'terminal',timestamp=1300*MS)]
@@ -239,7 +413,7 @@ class IntegrationTests(unittest.TestCase):
     def test_transition_must_belong_to_the_leader_during_its_lifetime(self):
         with tempfile.TemporaryDirectory() as directory:
             path = fixture(directory)
-            for name in ('manifest.csv','requests.arrivals.csv'):
+            for name in ('manifest.csv','requests.arrivals.csv','requests.csv'):
                 rows = read_rows(path/name)
                 rows[1]['phase'] = '0'
                 write_csv(path/name,rows)
@@ -486,18 +660,17 @@ class IntegrationTests(unittest.TestCase):
             path=fixture(directory,'nice')
             rows=read_rows(path/'weights.csv')
             rows[2]['actual_nice_a']=''
-            rows[-1]=control(4,'terminal','nice',2200*MS)
+            rows[-1]=fixture_control(4,'terminal','nice',2200*MS)
             rows[-1]['sample_age_a_ms']='100.5'
+            rows[-1]['sample_age_c_ms']='101'
             write_csv(path/'weights.csv',rows)
             rows=read_rows(path/'requests.observations.csv')
             rows[6].update(count='1',compute_cpu_ns=str(MS))
             for row in rows[-3:]:
                 row.update(time_ns=str(2200*MS),last_sample_ns=str(2200*MS))
             rows[-3]['last_sample_ns']=str(2100*MS+500000)
+            rows[-1]['last_sample_ns']=str(2100*MS)
             write_csv(path/'requests.observations.csv',rows)
-            rows=read_rows(path/'requests.completions.csv')
-            rows[-1]['finished_ns']=str(2150*MS)
-            write_csv(path/'requests.completions.csv',rows)
             result=analyze_run(path)
             self.assertTrue(result['passed'],result['issues'])
             self.assertEqual(len(result['nice_lifecycle_skips']),1)
@@ -512,9 +685,10 @@ class IntegrationTests(unittest.TestCase):
             path = fixture(directory,'nice')
             controls = read_rows(path/'weights.csv')
             controls[2]['actual_nice_a'] = ''
-            controls[-1] = control(4,'terminal','nice',2200*MS)
+            controls[-1] = fixture_control(4,'terminal','nice',2200*MS)
             controls[2]['sample_age_a_ms']='11'
             controls[-1]['sample_age_a_ms']='101.000001'
+            controls[-1]['sample_age_c_ms']='101'
             write_csv(path/'weights.csv', controls)
             rows = read_rows(path/'requests.observations.csv')
             rows[6].update(count='1', compute_cpu_ns=str(MS), last_sample_ns=str(2090*MS))
@@ -524,10 +698,8 @@ class IntegrationTests(unittest.TestCase):
             # Computation ended before the observer acquired the lock, but the
             # worker had yet to acquire it to commit the final count.
             rows[-3]['last_sample_ns'] = str(2100*MS-1)
+            rows[-1]['last_sample_ns'] = str(2100*MS)
             write_csv(path/'requests.observations.csv',rows)
-            completions = read_rows(path/'requests.completions.csv')
-            completions[-1]['finished_ns'] = str(2150*MS)
-            write_csv(path/'requests.completions.csv',completions)
             self.assert_issue(analyze_run(path),'nice_identity_or_readback_missing')
 
             log = path/'controller.log'

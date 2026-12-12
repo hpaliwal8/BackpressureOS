@@ -72,6 +72,13 @@ pub struct RunEvent {
     pub custom_enqueue: u32,
     pub runnable: u32,
     pub present: u32,
+    pub exec_start_ns: u64,
+    pub exec_stop_ns: u64,
+    pub vtime_before: u64,
+    pub vtime_after: u64,
+    pub renewed: u64,
+    pub resume_cpu_ns: u64,
+    pub resume_vtime_before: u64,
 }
 impl RunEvent {
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
@@ -731,19 +738,30 @@ mod tests {
         assert_eq!(size_of::<WeightState>(), 32);
         assert_eq!(std::mem::offset_of!(WeightState, value), 8);
         assert_eq!(std::mem::offset_of!(WeightVector, updated_mono_ns), 16);
-        assert_eq!(size_of::<RunEvent>(), 104);
+        assert_eq!(size_of::<RunEvent>(), 160);
         assert_eq!(std::mem::offset_of!(RunEvent, publication), 48);
         assert_eq!(std::mem::offset_of!(RunEvent, tid), 72);
+        assert_eq!(std::mem::offset_of!(RunEvent, exec_start_ns), 104);
     }
     #[test]
     fn run_event_decoding_checks_length_and_offsets() {
-        assert!(RunEvent::from_bytes(&[0; 103]).is_err());
-        let mut raw = [0u8; 104];
+        assert!(RunEvent::from_bytes(&[0; 104]).is_err());
+        assert!(RunEvent::from_bytes(&[0; 136]).is_err());
+        assert!(RunEvent::from_bytes(&[0; 144]).is_err());
+        let mut raw = [0u8; 160];
         raw[48..52].copy_from_slice(&123u32.to_ne_bytes());
         raw[84..88].copy_from_slice(&1500u32.to_ne_bytes());
+        raw[128..136].copy_from_slice(&98765u64.to_ne_bytes());
+        raw[136..144].copy_from_slice(&1u64.to_ne_bytes());
+        raw[144..152].copy_from_slice(&99u64.to_ne_bytes());
+        raw[152..160].copy_from_slice(&67u64.to_ne_bytes());
         let event = RunEvent::from_bytes(&raw).unwrap();
         assert_eq!(event.publication.epoch, 123);
         assert_eq!(event.effective_weight, 1500);
+        assert_eq!(event.vtime_after, 98765);
+        assert_eq!(event.renewed, 1);
+        assert_eq!(event.resume_cpu_ns, 99);
+        assert_eq!(event.resume_vtime_before, 67);
     }
     #[test]
     fn cpu_list_parsing() {

@@ -16,6 +16,8 @@ import statistics
 import sys
 
 from analyze_integration import controller_tick_gaps, controller_tick_ns, stage_event_matches
+from analyze_pipeline import sweep_occupancy_ns
+from workload_manifest import DEFAULT_WINDOW_NS
 
 MODES = ('linux','equal','static','cost','frozen','full','nice')
 REGIMES = ('quiet','contended','queue_building')
@@ -102,6 +104,24 @@ def extra_dwell(observations,begin,end,capacity):
             'output_path_sleep_ns':sleep,'output_full_downstream_sleep_ns':full_sleep}
 
 
+def stage_cohort_lags(identity, stage, events, offered, finished, window_ends):
+    if [int(event['phase']) for event in events] != list(offered):
+        raise ValueError('incomplete stage cohort sequence')
+    lags = []
+    for event in events:
+        phase, observed = int(event['phase']), int(event['observed_ns'])
+        leader = offered[phase]
+        if not stage_event_matches(event, stage, leader, finished):
+            raise ValueError('stage cohort observation differs from offered trace')
+        intended = int(leader['intended_ns'])
+        end = window_ends.get(phase)  # The initial cohort is unscored.
+        lags.append({**identity, 'stage':stage, 'phase':phase, 'request_id':int(leader['id']),
+                     'offered_ns':intended, 'observed_ns':observed, 'lag_ms':(observed-intended)/1e6,
+                     'window_end_ns':end, 'stage_started_in_window':observed < end if end is not None else None,
+                     'window_time_after_stage_start_ns':max(0, end-observed) if end is not None else None})
+    return lags
+
+
 def summarize_run(record,run,capacity,phase_count):
     """Use immutable integration summaries, with raw timing/state corroboration."""
     expected=record['input_sha256']
@@ -143,12 +163,13 @@ def summarize_run(record,run,capacity,phase_count):
     covered=observer['sampled_interval_covered_ns']
     if covered<=0 or covered!=extra['covered_ns']:
         raise ValueError('saved and raw observation dwell coverage disagree')
-    row={key:record[key] for key in IDENTITY}
+    identity={key:record[key] for key in IDENTITY}
+    row=dict(identity)
     row.update(completed_requests=completed,work_interval_s=span/1e9,
                observation_coverage_fraction=covered/span,
                unhealthy_sampled_dwell_fraction=extra['unhealthy_ns']/covered,
-               two_or_more_runnable_fraction=observer['sampled_two_or_more_runnable_fraction'],
-               two_or_more_runnable_s=observer['sampled_two_or_more_runnable_fraction']*covered/1e9,
+               sampled_two_or_more_runnable_fraction=observer['sampled_two_or_more_runnable_fraction'],
+               sampled_two_or_more_runnable_s=observer['sampled_two_or_more_runnable_fraction']*covered/1e9,
                observation_gap_p99_ms=observer['observation_gap_ms']['p99'],
                observation_gap_max_ms=observer['observation_gap_ms']['max'],
                controller_cpu_ms=integration['controller_accounting']['cpu_ms'],
@@ -175,12 +196,35 @@ def summarize_run(record,run,capacity,phase_count):
         timing=timing_summary(values, signed=name=='observation_to_tick')
         for field in ('mean','p99'):row[f'{name}_{field}_{"ms" if scale==1e6 else "us"}']=timing[field]
 
-    finished={int(r['id']):int(r['finished_ns']) for r in read_rows(run/'requests.completions.csv')}
+    completions=read_rows(run/'requests.completions.csv')
+    finished={int(r['id']):int(r['finished_ns']) for r in completions}
     arrivals=read_rows(run/'requests.arrivals.csv');offered={}
+    intended_by_id={int(r['id']):int(r['intended_ns']) for r in arrivals}
+    if (len(completions) != completed or len(arrivals) != completed or len(finished) != completed
+            or intended_by_id.keys() != finished.keys()):
+        raise ValueError('request lifetimes do not cover the completed workload')
+    lifetimes=[(start, finished[i]) for i,start in intended_by_id.items()]
+    if (min(intended_by_id.values()) != begin or max(finished.values()) != end
+            or any(finish < start for start,finish in lifetimes)):
+        raise ValueError('request lifetimes disagree with the measured interval')
+    area, multiple_ns = sweep_occupancy_ns(lifetimes, begin, end)
+    if area != record['secondary']['full_area_request_ns']:
+        raise ValueError('request lifetimes disagree with the recorded unfinished area')
+    row.update(two_or_more_unfinished_s=multiple_ns/1e9, two_or_more_unfinished_fraction=multiple_ns/span)
     for arrival in arrivals:
         offered.setdefault(int(arrival['phase']),arrival)
     if list(offered)!=list(range(phase_count)):
         raise ValueError('unexpected offered cohort sequence')
+    completion=saved['completion']
+    transitions=completion['primary']['transitions']
+    expected_windows=[(phase,int(leader['id']),int(leader['intended_ns']),
+                       int(leader['intended_ns'])+completion['window_ns'])
+                      for phase,leader in offered.items() if phase > 0]
+    if (completion['window_ns'] != DEFAULT_WINDOW_NS
+            or [(w['phase'],w['arrival_id'],w['start_ns'],w['end_ns']) for w in transitions] != expected_windows):
+        raise ValueError('scored windows disagree with the offered transitions')
+    window_ends={w['phase']:w['end_ns'] for w in transitions}
+    row['transition_window_count']=len(transitions)
     lags=[]
     for stage,letter in enumerate('abc'):
         queue=observer['queues'][stage];total=observer['worker_totals'][stage]
@@ -206,21 +250,17 @@ def summarize_run(record,run,capacity,phase_count):
         row[prefix+'runnable_delay_us_per_completed_request']=total['runnable_delay_ns_final']/1000/completed
         row[prefix+'compute_cpu_us_per_completed_request']=total['compute_cpu_ns']/1000/completed
         events=read_rows(run/f'requests.stage-{stage}.csv')
-        if [int(event['phase']) for event in events]!=list(range(phase_count)):
-            raise ValueError('incomplete stage cohort sequence')
-        stage_lags=[]
-        for event in events:
-            phase=int(event['phase']);leader=offered[phase];observed=int(event['observed_ns'])
-            if not stage_event_matches(event,stage,leader,finished):
-                raise ValueError('stage cohort observation differs from offered trace')
-            identifier,intended=int(leader['id']),int(leader['intended_ns'])
-            lag=(observed-intended)/1e6
-            lags.append({**{key:record[key] for key in IDENTITY},'stage':stage,'phase':phase,
-                         'request_id':identifier,'offered_ns':intended,'observed_ns':observed,'lag_ms':lag})
-            stage_lags.append(lag)
-        row[prefix+'initial_cohort_lag_ms']=stage_lags[0]
-        row[prefix+'transition_cohort_lag_mean_ms']=statistics.mean(stage_lags[1:]) if len(stage_lags)>1 else None
-        row[prefix+'transition_cohort_lag_max_ms']=max(stage_lags[1:]) if len(stage_lags)>1 else None
+        stage_lags=stage_cohort_lags(identity,stage,events,offered,finished,window_ends)
+        if stage and any(a['observed_ns'] > b['observed_ns'] for a,b in zip(lags[-phase_count:],stage_lags)):
+            raise ValueError('stage cohort start precedes the previous pipeline stage')
+        lags.extend(stage_lags)
+        delays=[r['lag_ms'] for r in stage_lags[1:]]
+        time_available=[r['window_time_after_stage_start_ns'] for r in stage_lags[1:]]
+        row[prefix+'initial_cohort_lag_ms']=stage_lags[0]['lag_ms']
+        row[prefix+'transition_cohort_lag_mean_ms']=statistics.mean(delays) if delays else None
+        row[prefix+'transition_cohort_lag_max_ms']=max(delays,default=None)
+        row[prefix+'windows_without_stage_start']=time_available.count(0)
+        row[prefix+'mean_window_time_after_stage_start_ms']=statistics.mean(time_available)/1e6 if time_available else None
     return row,lags,hashes
 
 
@@ -235,6 +275,8 @@ def aggregate(rows):
             complete=len(present)==len(runs)
             result.append({'regime':regime,'mode':mode,'metric':metric,'n_planned_runs':len(runs),
                            'n_available_runs':len(present),'all_available':complete,
+                           'total_windows':sum(present) if complete and (metric=='transition_window_count' or
+                               metric.endswith('_windows_without_stage_start')) else None,
                            'mean_of_runs':statistics.mean(present) if complete else None,
                            'between_run_sd':statistics.stdev(present) if complete and len(present)>1 else None,
                            'min_run':min(present) if complete else None,'max_run':max(present) if complete else None,
@@ -268,11 +310,13 @@ def export(analysis_path,plan_path,output):
     manifest={'analysis_path':str(analysis_path.resolve()),'analysis_sha256':digest(analysis_path),
               'plan_path':str(plan_path.resolve()),'plan_sha256':digest(plan_path),
               'exporter_source_sha256':digest(Path(__file__)),
+              'diagnostic_helper_sha256':{name:digest(Path(__file__).with_name(name)) for name in
+                                           ('analyze_pipeline.py','analyze_integration.py','workload_manifest.py')},
               'source_analysis_code_sha256':source.get('analysis_source_sha256',{}),
               'run_input_sha256':inputs}
     with (output/'input-hashes.json').open('x') as stream:
         json.dump(manifest,stream,indent=2,allow_nan=False);stream.write('\n')
-    metadata={'schema':'bpos-explanatory-diagnostics-v1','planned_runs':EXPECTED_RUNS,
+    metadata={'schema':'bpos-explanatory-diagnostics-v2','planned_runs':EXPECTED_RUNS,
               'included_runs':len(rows),'regime_mode_groups':len({(r['regime'],r['mode']) for r in rows}),
               'complete_metric_groups':all(group['all_available'] for group in groups),
               'unavailable_metrics':[group for group in groups if not group['all_available']],
@@ -287,6 +331,8 @@ def export(analysis_path,plan_path,output):
                   'Saved dwell includes all frames; unhealthy dwell and coverage are reported. No frames or runs are removed for yielding inconvenient outcomes.',
                   'Final cumulative stage CPU/runnable-delay totals are divided by the number of completed requests in that run. Kernel counters are lagged; final accounting excludes some worker log/sync cleanup.',
                   'Initial cohort lag is separate. Each run supplies a mean and maximum over later stage-local cohort lags; those transitions are not additional replicates.',
+                  'Sampled OS runnable dwell uses the observer-covered interval. Exact time with two unfinished requests uses the full offered-to-drained interval and bounds how often two stages can advance distinct requests.',
+                  'Scored windows start at the offered change. A stage first starting the new cohort at or beyond the window end contributes zero available time. Initial cohorts have no window. The time after a stage starts bounds the opportunity to learn a new cost.',
                   'Controller observation-to-tick/begin/end timings use healthy backend-ok ticks. Begin/end bound backend update/readback, not kernel consumption. All-tick backend latency and total controller/observer CPU retain their original lifetime scope.',
                   'BPF backend duration includes update plus readback; nice applies discrete thread controls within the interval. Linux uses a dry shadow backend, so its update intervals are not actual publications. Held-out diagnostics-off traces cannot supply actual kernel-consumption lag.',
                   'These are secondary explanatory measurements, not additional treatment-effect tests or a claim that weights reserve CPU service. No bootstrap, paired effect, selected winning trace, or outcome-driven exclusion is added.',

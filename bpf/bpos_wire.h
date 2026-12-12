@@ -35,8 +35,7 @@ enum bpos_weight_reason {
     BPOS_STALE = 6,
     BPOS_BAD_WEIGHT = 7,
 };
-/* One event per stopping callback: the tuple actually selected at running,
- * followed by that execution's duration and custom-enqueue path marker. */
+/* One event per accounted interval, ending in a stop or an in-place renewal. */
 struct bpos_run_event {
     __u64 read_begin_ns;
     __u64 read_ns;
@@ -53,8 +52,15 @@ struct bpos_run_event {
     __u32 custom_enqueue;
     __u32 runnable;
     __u32 present;
+    __u64 exec_start_ns;
+    __u64 exec_stop_ns;
+    __u64 vtime_before;
+    __u64 vtime_after;
+    __u64 renewed;
+    __u64 resume_cpu_ns;
+    __u64 resume_vtime_before;
 };
 _Static_assert(sizeof(struct bpos_weight_vector) == 24, "weight vector ABI");
 _Static_assert(sizeof(struct bpos_weight_state) == 32, "weight state ABI");
-_Static_assert(sizeof(struct bpos_run_event) == 104, "run event ABI");
+_Static_assert(sizeof(struct bpos_run_event) == 160, "run event ABI");
 #endif

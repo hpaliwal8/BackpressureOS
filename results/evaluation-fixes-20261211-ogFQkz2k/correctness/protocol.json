@@ -1,0 +1,44 @@
+{
+  "suite": "correctness",
+  "required_cases": [
+    "replay_a",
+    "replay_b",
+    "idle",
+    "blocked",
+    "observer_freeze",
+    "source_stop",
+    "source_kill",
+    "controller_restart",
+    "source_restart"
+  ],
+  "selected_cases": [
+    "replay_a",
+    "replay_b",
+    "idle",
+    "blocked",
+    "observer_freeze",
+    "source_stop",
+    "source_kill",
+    "controller_restart",
+    "source_restart"
+  ],
+  "control_interval_ns": 20000000,
+  "observation_ttl_ns": 250000000,
+  "fallback_gate": "every due tick equal/unhealthy; frozen observer first due tick by last observation+TTL+20ms; source fault first equal/unhealthy response after fault by fault+TTL+20ms (early identity fallback counts)",
+  "config": {
+    "output": "results/evaluation-fixes-20261211-ogFQkz2k/correctness",
+    "suite": "correctness",
+    "cases": null,
+    "worker_cpu": 1,
+    "control_cpu": 0,
+    "ops_per_ms": 400000,
+    "timeout_seconds": 40,
+    "quiet_rate": 40,
+    "contended_rate": 105,
+    "queue_rate": 160,
+    "phase_seconds": 5
+  },
+  "runnable_delay_gate": "actual schedstat run_delay increments under contention; no kernel settings modified",
+  "backend": "dry",
+  "limitations": "No BPF publication, nice scheduling, or policy performance claim from these tests."
+}
